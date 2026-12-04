@@ -1,0 +1,312 @@
+<Window x:Class="Makra.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Makra" Icon="Makra.ico"
+        Width="1040" Height="680" MinWidth="840" MinHeight="540"
+        WindowStartupLocation="CenterScreen"
+        Background="{DynamicResource WindowBg}" Foreground="{DynamicResource Text}"
+        FontFamily="{StaticResource UiFont}" FontSize="14" UseLayoutRounding="True">
+
+    <Window.Resources>
+        <ContextMenu x:Key="AddMenu">
+            <MenuItem Header="Klik myší" Tag="&#xE962;" Click="AddClick_Click" />
+            <MenuItem Header="Stisk klávesy" Tag="&#xE765;" Click="AddKey_Click" />
+            <MenuItem Header="Napsat text" Tag="&#xE8D2;" Click="AddText_Click" />
+            <MenuItem Header="Pauza" Tag="&#xE916;" Click="AddWait_Click" />
+            <MenuItem Header="Kolečko myši" Tag="&#xE74B;" Click="AddWheel_Click" />
+            <Separator />
+            <MenuItem Header="Nahrát další kroky na konec" Tag="&#xE7C8;" Click="RecordAppend_Click" />
+        </ContextMenu>
+        <ContextMenu x:Key="MoreMenu">
+            <MenuItem Header="Vybrat všechny kroky" Tag="&#xE8B3;" Click="SelectAll_Click" />
+            <MenuItem Header="Odstranit všechny pohyby myši" Tag="&#xE7C2;" Click="RemoveMoves_Click" />
+            <MenuItem Header="Zrušit všechny pauzy" Tag="&#xE916;" Click="ZeroDelays_Click" />
+            <Separator />
+            <MenuItem Header="Duplikovat celé makro" Tag="&#xE8C8;" Click="DuplicateMacro_Click" />
+            <MenuItem Header="Smazat celé makro" Tag="&#xE74D;" Click="DeleteMacro_Click" />
+        </ContextMenu>
+    </Window.Resources>
+
+    <Grid>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="290" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+
+        <!-- ===================== Levy panel ===================== -->
+        <Border Background="{DynamicResource SidebarBg}" BorderBrush="{DynamicResource Stroke}" BorderThickness="0,0,1,0">
+            <Grid Margin="14,16,14,12">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+
+                <StackPanel Orientation="Horizontal" Margin="4,0,0,18">
+                    <Image Source="Logo.png" Width="28" Height="28" RenderOptions.BitmapScalingMode="HighQuality" />
+                    <TextBlock Text="Makra" FontFamily="{StaticResource DisplayFont}" FontSize="20" FontWeight="SemiBold"
+                               Margin="10,0,0,1" VerticalAlignment="Center" />
+                </StackPanel>
+
+                <Button x:Name="RecordBtn" Grid.Row="1" Style="{StaticResource RecordButton}" Tag="&#xE7C8;"
+                        Height="42" Click="Record_Click" ToolTip="Spustí nahrávání. Zastavíš ho znovu klávesou F9.">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock x:Name="RecordBtnText" Text="Nahrát nové makro" VerticalAlignment="Center" />
+                        <Border Style="{StaticResource Kbd}" Margin="10,0,0,0" Background="#26FFFFFF" BorderBrush="#66FFFFFF">
+                            <TextBlock Text="F9" FontSize="11" Foreground="White" FontWeight="Normal" />
+                        </Border>
+                    </StackPanel>
+                </Button>
+
+                <DockPanel Grid.Row="2" Margin="6,22,6,6">
+                    <TextBlock x:Name="MacroCountText" DockPanel.Dock="Right" Style="{StaticResource Caption}" />
+                    <TextBlock Text="ULOŽENÁ MAKRA" Style="{StaticResource Caption}" FontWeight="SemiBold" />
+                </DockPanel>
+
+                <ListBox x:Name="MacroList" Grid.Row="3" ItemContainerStyle="{StaticResource NavItem}"
+                         SelectionChanged="MacroList_SelectionChanged" Margin="-2,0">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <StackPanel>
+                                <TextBlock Text="{Binding Name}" FontSize="14" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Text="{Binding Summary}" Style="{StaticResource Caption}" Margin="0,2,0,0" />
+                            </StackPanel>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+                <TextBlock x:Name="EmptyListText" Grid.Row="3" Margin="8,6" TextWrapping="Wrap"
+                           Style="{StaticResource Caption}" FontSize="13"
+                           Text="Zatím tu nejsou žádná makra. Nahraj první klávesou F9." />
+
+                <StackPanel Grid.Row="4" Margin="4,12,4,0">
+                    <Border Height="1" Background="{DynamicResource Stroke}" Margin="-4,0,-4,14" />
+                    <CheckBox x:Name="HideWindowCheck" Content="Schovat okno při nahrávání a přehrávání"
+                              Checked="Setting_Changed" Unchecked="Setting_Changed" />
+                    <CheckBox x:Name="RecordMovesCheck" Content="Nahrávat pohyby myši" Margin="0,10,0,0"
+                              Checked="Setting_Changed" Unchecked="Setting_Changed"
+                              ToolTip="Když je vypnuto, nahrávají se jen kliky, kolečko a klávesy." />
+                    <Button Style="{StaticResource GhostButton}" Tag="&#xE8B7;" Content="Otevřít složku s makry"
+                            HorizontalAlignment="Left" Margin="-9,10,0,0" Click="OpenFolder_Click" />
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- ===================== Pravy panel ===================== -->
+        <Grid Grid.Column="1">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <!-- Editor makra -->
+            <Grid x:Name="EditorPanel" Margin="28,18,28,14">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Margin="0,0,16,0" VerticalAlignment="Center">
+                        <TextBox x:Name="NameBox" Style="{StaticResource TitleBox}" Margin="-16,0,0,0"
+                                 LostFocus="NameBox_LostFocus" KeyDown="NameBox_KeyDown"
+                                 ToolTip="Klikni a přejmenuj makro" />
+                        <TextBlock x:Name="MacroInfoText" Style="{StaticResource Caption}" FontSize="13" Margin="0,2,0,0"
+                                   TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                    <Button x:Name="PlayBtn" Grid.Column="1" Style="{StaticResource AccentButton}" Tag="&#xE768;"
+                            Height="42" Padding="20,6" Click="Play_Click">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock x:Name="PlayBtnText" Text="Přehrát" VerticalAlignment="Center" />
+                            <Border Style="{StaticResource Kbd}" Margin="10,0,0,0" Background="#22000000" BorderBrush="#40000000">
+                                <TextBlock x:Name="PlayBtnKey" Text="F10" FontSize="11" FontWeight="Normal" />
+                            </Border>
+                        </StackPanel>
+                    </Button>
+                </Grid>
+
+                <!-- Nastaveni prehravani -->
+                <Border Grid.Row="1" Style="{StaticResource Card}" Margin="0,16,0,0" Padding="18,12,18,14">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel>
+                            <TextBlock Text="Opakovat" Style="{StaticResource Caption}" Margin="0,0,0,6" />
+                            <StackPanel Orientation="Horizontal">
+                                <TextBox x:Name="RepeatBox" Width="64" HorizontalContentAlignment="Center"
+                                         TextChanged="RepeatBox_TextChanged" PreviewTextInput="Digits_PreviewTextInput" />
+                                <TextBlock Text="×" Margin="8,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource SubText}" />
+                                <CheckBox x:Name="LoopCheck" Content="Pořád dokola" Margin="18,0,0,0" VerticalAlignment="Center"
+                                          Checked="LoopCheck_Changed" Unchecked="LoopCheck_Changed" />
+                            </StackPanel>
+                        </StackPanel>
+
+                        <Border Grid.Column="1" Width="1" Background="{DynamicResource Stroke}" Margin="24,2" />
+
+                        <StackPanel Grid.Column="2">
+                            <TextBlock Text="Rychlost přehrávání" Style="{StaticResource Caption}" Margin="0,0,0,6" />
+                            <WrapPanel x:Name="SpeedPanel">
+                                <RadioButton Style="{StaticResource Chip}" GroupName="speed" Content="0,25×" Tag="0.25" Checked="Speed_Checked" />
+                                <RadioButton Style="{StaticResource Chip}" GroupName="speed" Content="0,5×" Tag="0.5" Checked="Speed_Checked" />
+                                <RadioButton Style="{StaticResource Chip}" GroupName="speed" Content="1×" Tag="1" Checked="Speed_Checked" />
+                                <RadioButton Style="{StaticResource Chip}" GroupName="speed" Content="2×" Tag="2" Checked="Speed_Checked" />
+                                <RadioButton Style="{StaticResource Chip}" GroupName="speed" Content="4×" Tag="4" Checked="Speed_Checked" />
+                                <RadioButton Style="{StaticResource Chip}" GroupName="speed" Content="10×" Tag="10" Checked="Speed_Checked" />
+                            </WrapPanel>
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <!-- Lista nad kroky -->
+                <DockPanel Grid.Row="2" Margin="0,20,0,8">
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                        <Button x:Name="AddBtn" Tag="&#xE710;" Content="Přidat krok" Click="AddBtn_Click" Margin="0,0,8,0" />
+                        <Button x:Name="EditBtn" Style="{StaticResource GhostButton}" Tag="&#xE70F;" Content="Upravit"
+                                Click="Edit_Click" ToolTip="Upravit vybraný krok (dvojklik nebo Enter)" />
+                        <Button x:Name="DupBtn" Style="{StaticResource GhostButton}" Tag="&#xE8C8;" Content="Duplikovat"
+                                Click="DuplicateSteps_Click" ToolTip="Zkopírovat vybrané kroky (Ctrl+D)" />
+                        <Button x:Name="UpBtn" Style="{StaticResource GhostButton}" Tag="&#xE74A;"
+                                Click="MoveUp_Click" ToolTip="Posunout nahoru (Alt+↑)" />
+                        <Button x:Name="DownBtn" Style="{StaticResource GhostButton}" Tag="&#xE74B;"
+                                Click="MoveDown_Click" ToolTip="Posunout dolů (Alt+↓)" />
+                        <Button x:Name="DeleteBtn" Style="{StaticResource GhostButton}" Tag="&#xE74D;" Content="Smazat"
+                                Click="DeleteSteps_Click" ToolTip="Smazat vybrané kroky (Delete)" />
+                        <Button x:Name="MoreBtn" Style="{StaticResource GhostButton}" Tag="&#xE712;"
+                                Click="MoreBtn_Click" ToolTip="Další možnosti" />
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="Kroky" FontSize="16" FontWeight="SemiBold" />
+                        <TextBlock x:Name="StepCountText" Style="{StaticResource Caption}" FontSize="13" Margin="10,2,0,0" VerticalAlignment="Center" />
+                    </StackPanel>
+                </DockPanel>
+
+                <!-- Seznam kroku -->
+                <Border Grid.Row="3" Style="{StaticResource Card}">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+                        <Grid Margin="4,10,14,8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="42" />
+                                <ColumnDefinition Width="34" />
+                                <ColumnDefinition Width="200" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="110" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="#" Style="{StaticResource Caption}" HorizontalAlignment="Right" Margin="0,0,10,0" />
+                            <TextBlock Grid.Column="2" Text="Akce" Style="{StaticResource Caption}" />
+                            <TextBlock Grid.Column="3" Text="Podrobnosti" Style="{StaticResource Caption}" />
+                            <TextBlock Grid.Column="4" Text="Pauza před" Style="{StaticResource Caption}" HorizontalAlignment="Right" Margin="0,0,20,0" />
+                        </Grid>
+                        <Border Grid.Row="0" Height="1" VerticalAlignment="Bottom" Background="{DynamicResource Stroke}" />
+
+                        <ListBox x:Name="StepList" Grid.Row="1" SelectionMode="Extended" Padding="0,4,0,4"
+                                 ItemContainerStyle="{StaticResource StepItem}"
+                                 VirtualizingStackPanel.IsVirtualizing="True" VirtualizingStackPanel.VirtualizationMode="Recycling"
+                                 MouseDoubleClick="StepList_MouseDoubleClick" PreviewKeyDown="StepList_PreviewKeyDown"
+                                 SelectionChanged="StepList_SelectionChanged">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <Border x:Name="row" CornerRadius="5" Background="Transparent">
+                                        <Grid Height="36">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="42" />
+                                                <ColumnDefinition Width="34" />
+                                                <ColumnDefinition Width="200" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="110" />
+                                            </Grid.ColumnDefinitions>
+                                            <Border x:Name="pill" Width="3" Height="18" CornerRadius="1.5" HorizontalAlignment="Left"
+                                                    Background="{DynamicResource Accent}" Visibility="Collapsed" />
+                                            <TextBlock x:Name="num" Text="{Binding Number}" Style="{StaticResource Caption}"
+                                                       HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,10,0" />
+                                            <TextBlock Grid.Column="1" Text="{Binding Glyph}" Style="{StaticResource Icon}" FontSize="15"
+                                                       Foreground="{DynamicResource SubText}" HorizontalAlignment="Center" />
+                                            <TextBlock Grid.Column="2" Text="{Binding Title}" VerticalAlignment="Center"
+                                                       TextTrimming="CharacterEllipsis" Margin="4,0,8,0" />
+                                            <TextBlock Grid.Column="3" Text="{Binding Detail}" VerticalAlignment="Center"
+                                                       Foreground="{DynamicResource SubText}" TextTrimming="CharacterEllipsis" Margin="0,0,8,0" />
+                                            <TextBlock Grid.Column="4" Text="{Binding DelayText}" VerticalAlignment="Center"
+                                                       Foreground="{DynamicResource SubText}" HorizontalAlignment="Right" Margin="0,0,16,0" />
+                                        </Grid>
+                                    </Border>
+                                    <DataTemplate.Triggers>
+                                        <DataTrigger Binding="{Binding IsCurrent}" Value="True">
+                                            <Setter TargetName="row" Property="Background" Value="{DynamicResource AccentSoft}" />
+                                            <Setter TargetName="pill" Property="Visibility" Value="Visible" />
+                                            <Setter TargetName="num" Property="Foreground" Value="{DynamicResource Accent}" />
+                                        </DataTrigger>
+                                    </DataTemplate.Triggers>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+
+                        <StackPanel x:Name="NoStepsPanel" Grid.Row="1" VerticalAlignment="Center" HorizontalAlignment="Center"
+                                    Visibility="Collapsed">
+                            <TextBlock Text="&#xE8FD;" Style="{StaticResource Icon}" FontSize="28" HorizontalAlignment="Center"
+                                       Foreground="{DynamicResource Faint}" />
+                            <TextBlock Text="Makro zatím nemá žádné kroky." HorizontalAlignment="Center" Margin="0,10,0,2" />
+                            <TextBlock Text="Přidej je tlačítkem „Přidat krok“." Style="{StaticResource Caption}" FontSize="13"
+                                       HorizontalAlignment="Center" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+            </Grid>
+
+            <!-- Uvitani (zadne makro) -->
+            <Grid x:Name="WelcomePanel" Visibility="Collapsed">
+                <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="460">
+                    <Image Source="Logo.png" Width="72" Height="72" RenderOptions.BitmapScalingMode="HighQuality" />
+                    <TextBlock Text="Nahraj své první makro" FontFamily="{StaticResource DisplayFont}" FontSize="26"
+                               FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,20,0,10" />
+                    <TextBlock TextWrapping="Wrap" TextAlignment="Center" Foreground="{DynamicResource SubText}" LineHeight="21"
+                               Text="Stiskni F9, udělej, co potřebuješ (pohyby myši, kliky, psaní), a pak znovu F9. Makro se uloží a přehraješ ho klávesou F10. Každý krok můžeš potom upravit." />
+                    <Border Style="{StaticResource Card}" Margin="0,26,0,0" Padding="20,14">
+                        <StackPanel>
+                            <StackPanel Orientation="Horizontal">
+                                <Border Style="{StaticResource Kbd}" Width="44"><TextBlock Text="F9" FontSize="12" HorizontalAlignment="Center" /></Border>
+                                <TextBlock Text="Spustit / zastavit nahrávání" Margin="8,0,0,0" VerticalAlignment="Center" />
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+                                <Border Style="{StaticResource Kbd}" Width="44"><TextBlock Text="F10" FontSize="12" HorizontalAlignment="Center" /></Border>
+                                <TextBlock Text="Přehrát vybrané makro" Margin="8,0,0,0" VerticalAlignment="Center" />
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+                                <Border Style="{StaticResource Kbd}" Width="44"><TextBlock Text="Esc" FontSize="12" HorizontalAlignment="Center" /></Border>
+                                <TextBlock Text="Okamžitě zastavit přehrávání" Margin="8,0,0,0" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </Grid>
+
+            <!-- Stavovy radek -->
+            <Border Grid.Row="1" BorderBrush="{DynamicResource Stroke}" BorderThickness="0,1,0,0" Padding="28,9">
+                <DockPanel>
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                        <Border Style="{StaticResource Kbd}"><TextBlock Text="F9" FontSize="11" /></Border>
+                        <TextBlock Text="nahrát" Style="{StaticResource Caption}" Margin="0,0,14,0" VerticalAlignment="Center" />
+                        <Border Style="{StaticResource Kbd}"><TextBlock Text="F10" FontSize="11" /></Border>
+                        <TextBlock Text="přehrát" Style="{StaticResource Caption}" Margin="0,0,14,0" VerticalAlignment="Center" />
+                        <Border Style="{StaticResource Kbd}"><TextBlock Text="Esc" FontSize="11" /></Border>
+                        <TextBlock Text="zastavit" Style="{StaticResource Caption}" VerticalAlignment="Center" />
+                    </StackPanel>
+                    <TextBlock x:Name="StatusText" Style="{StaticResource Caption}" FontSize="12.5" VerticalAlignment="Center"
+                               TextTrimming="CharacterEllipsis" />
+                </DockPanel>
+            </Border>
+        </Grid>
+    </Grid>
+</Window>

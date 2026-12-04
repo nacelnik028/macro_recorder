@@ -1,0 +1,129 @@
+<Window x:Class="Makra.StepDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Upravit krok" Width="480" SizeToContent="Height"
+        ResizeMode="NoResize" WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        Background="{DynamicResource WindowBg}" Foreground="{DynamicResource Text}"
+        FontFamily="{StaticResource UiFont}" FontSize="14" UseLayoutRounding="True">
+
+    <Window.Resources>
+        <Style x:Key="Label" TargetType="TextBlock" BasedOn="{StaticResource Caption}">
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="Margin" Value="0,0,0,6" />
+        </Style>
+        <Style x:Key="Section" TargetType="StackPanel">
+            <Setter Property="Margin" Value="0,0,0,18" />
+        </Style>
+    </Window.Resources>
+
+    <StackPanel Margin="26,22,26,22">
+        <StackPanel Orientation="Horizontal" Margin="0,0,0,22">
+            <Border Width="38" Height="38" CornerRadius="8" Background="{DynamicResource AccentSoft}">
+                <TextBlock x:Name="HeaderIcon" Style="{StaticResource Icon}" FontSize="18" HorizontalAlignment="Center"
+                           Foreground="{DynamicResource Accent}" />
+            </Border>
+            <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
+                <TextBlock x:Name="HeaderText" FontFamily="{StaticResource DisplayFont}" FontSize="19" FontWeight="SemiBold" />
+                <TextBlock x:Name="HeaderSub" Style="{StaticResource Caption}" FontSize="12.5" Margin="0,1,0,0" />
+            </StackPanel>
+        </StackPanel>
+
+        <!-- Typ akce mysi -->
+        <StackPanel x:Name="ClickTypePanel" Style="{StaticResource Section}">
+            <TextBlock Text="Co udělat" Style="{StaticResource Label}" />
+            <WrapPanel>
+                <RadioButton x:Name="CtClick" Style="{StaticResource Chip}" GroupName="ct" Content="Kliknout" Checked="Type_Checked" />
+                <RadioButton x:Name="CtDown" Style="{StaticResource Chip}" GroupName="ct" Content="Jen stisknout" Checked="Type_Checked" />
+                <RadioButton x:Name="CtUp" Style="{StaticResource Chip}" GroupName="ct" Content="Jen pustit" Checked="Type_Checked" />
+            </WrapPanel>
+        </StackPanel>
+
+        <!-- Tlacitko mysi -->
+        <StackPanel x:Name="ButtonPanel" Style="{StaticResource Section}">
+            <TextBlock Text="Tlačítko myši" Style="{StaticResource Label}" />
+            <WrapPanel>
+                <RadioButton x:Name="Btn0" Style="{StaticResource Chip}" GroupName="btn" Content="Levé" />
+                <RadioButton x:Name="Btn1" Style="{StaticResource Chip}" GroupName="btn" Content="Pravé" />
+                <RadioButton x:Name="Btn2" Style="{StaticResource Chip}" GroupName="btn" Content="Prostřední" />
+                <RadioButton x:Name="Btn3" Style="{StaticResource Chip}" GroupName="btn" Content="Zpět" />
+                <RadioButton x:Name="Btn4" Style="{StaticResource Chip}" GroupName="btn" Content="Vpřed" />
+            </WrapPanel>
+        </StackPanel>
+
+        <!-- Kolecko -->
+        <StackPanel x:Name="WheelPanel" Style="{StaticResource Section}">
+            <TextBlock Text="Směr" Style="{StaticResource Label}" />
+            <WrapPanel>
+                <RadioButton x:Name="WhUp" Style="{StaticResource Chip}" GroupName="wh" Content="Nahoru" />
+                <RadioButton x:Name="WhDown" Style="{StaticResource Chip}" GroupName="wh" Content="Dolů" />
+                <RadioButton x:Name="WhLeft" Style="{StaticResource Chip}" GroupName="wh" Content="Doleva" />
+                <RadioButton x:Name="WhRight" Style="{StaticResource Chip}" GroupName="wh" Content="Doprava" />
+            </WrapPanel>
+            <TextBlock Text="Kolikrát otočit (počet „cvaknutí“)" Style="{StaticResource Label}" Margin="0,14,0,6" />
+            <TextBox x:Name="WheelCountBox" Width="90" HorizontalAlignment="Left" PreviewTextInput="Digits_PreviewTextInput" />
+        </StackPanel>
+
+        <!-- Pozice -->
+        <StackPanel x:Name="PosPanel" Style="{StaticResource Section}">
+            <TextBlock x:Name="PosLabel" Text="Pozice na obrazovce" Style="{StaticResource Label}" />
+            <StackPanel Orientation="Horizontal">
+                <TextBlock Text="X" VerticalAlignment="Center" Foreground="{DynamicResource SubText}" Margin="0,0,8,0" />
+                <TextBox x:Name="XBox" Width="84" PreviewTextInput="SignedDigits_PreviewTextInput" />
+                <TextBlock Text="Y" VerticalAlignment="Center" Foreground="{DynamicResource SubText}" Margin="16,0,8,0" />
+                <TextBox x:Name="YBox" Width="84" PreviewTextInput="SignedDigits_PreviewTextInput" />
+                <Button Tag="&#xE81D;" Content="Zaměřit" Margin="14,0,0,0" Click="Capture_Click"
+                        ToolTip="Okno se schová a ty klikneš na místo na obrazovce." />
+            </StackPanel>
+        </StackPanel>
+
+        <!-- Delka pohybu -->
+        <StackPanel x:Name="MoveDurPanel" Style="{StaticResource Section}">
+            <TextBlock Text="Jak dlouho má pohyb trvat (ms)" Style="{StaticResource Label}" />
+            <TextBox x:Name="MoveDurBox" Width="120" HorizontalAlignment="Left" PreviewTextInput="Digits_PreviewTextInput" />
+        </StackPanel>
+
+        <!-- Klavesa -->
+        <StackPanel x:Name="KeyPanel" Style="{StaticResource Section}">
+            <TextBlock Text="Klávesa (klikni do pole a stiskni ji, klidně i s Ctrl / Shift / Alt)" Style="{StaticResource Label}" />
+            <TextBox x:Name="KeyBox" IsReadOnly="True" IsReadOnlyCaretVisible="False" Cursor="Hand" FontWeight="SemiBold"
+                     PreviewKeyDown="KeyBox_PreviewKeyDown" PreviewKeyUp="KeyBox_PreviewKeyUp"
+                     GotKeyboardFocus="KeyBox_GotKeyboardFocus" LostKeyboardFocus="KeyBox_LostKeyboardFocus" />
+            <TextBlock Text="Co udělat" Style="{StaticResource Label}" Margin="0,14,0,6" />
+            <WrapPanel>
+                <RadioButton x:Name="KtPress" Style="{StaticResource Chip}" GroupName="kt" Content="Stisknout a pustit" Checked="Type_Checked" />
+                <RadioButton x:Name="KtDown" Style="{StaticResource Chip}" GroupName="kt" Content="Jen podržet" Checked="Type_Checked" />
+                <RadioButton x:Name="KtUp" Style="{StaticResource Chip}" GroupName="kt" Content="Jen pustit" Checked="Type_Checked" />
+            </WrapPanel>
+        </StackPanel>
+
+        <!-- Text -->
+        <StackPanel x:Name="TextPanel" Style="{StaticResource Section}">
+            <TextBlock Text="Text, který se napíše" Style="{StaticResource Label}" />
+            <TextBox x:Name="TextValueBox" Height="110" AcceptsReturn="True" AcceptsTab="True" TextWrapping="Wrap"
+                     VerticalContentAlignment="Top" ScrollViewer.VerticalScrollBarVisibility="Auto" />
+        </StackPanel>
+
+        <!-- Drzeni -->
+        <StackPanel x:Name="HoldPanel" Style="{StaticResource Section}">
+            <TextBlock Text="Jak dlouho držet stisknuté (ms)" Style="{StaticResource Label}" />
+            <TextBox x:Name="HoldBox" Width="120" HorizontalAlignment="Left" PreviewTextInput="Digits_PreviewTextInput" />
+        </StackPanel>
+
+        <!-- Pauza -->
+        <StackPanel x:Name="DelayPanel" Style="{StaticResource Section}">
+            <TextBlock x:Name="DelayLabel" Text="Pauza před tímto krokem (ms)" Style="{StaticResource Label}" />
+            <StackPanel Orientation="Horizontal">
+                <TextBox x:Name="DelayBox" Width="120" PreviewTextInput="Digits_PreviewTextInput" TextChanged="DelayBox_TextChanged" />
+                <TextBlock x:Name="DelayHint" Style="{StaticResource Caption}" FontSize="12.5" VerticalAlignment="Center" Margin="12,0,0,0" />
+            </StackPanel>
+        </StackPanel>
+
+        <TextBlock x:Name="ErrorText" Foreground="{DynamicResource Record}" TextWrapping="Wrap" Margin="0,-6,0,14"
+                   Visibility="Collapsed" />
+
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+            <Button Content="Zrušit" IsCancel="True" MinWidth="96" Margin="0,0,8,0" />
+            <Button Content="Uložit" Style="{StaticResource AccentButton}" IsDefault="True" MinWidth="96" Click="Ok_Click" />
+        </StackPanel>
+    </StackPanel>
+</Window>
