@@ -2,6 +2,14 @@
 
 Jednoduchá aplikace pro Windows 11 na nahrávání a přehrávání maker: pohyby myši, kliky, kolečko a klávesnice.
 
+## Stažení
+
+Hotový **Makra.exe** je v [Releases](https://github.com/nacelnik028/macro_recorder/releases/latest). Stačí ho stáhnout a spustit,
+nic se neinstaluje (potřebuje jen .NET Framework 4.8, který je součástí Windows 10 i 11).
+
+Při prvním spuštění může Windows ukázat modré okno SmartScreen („Systém Windows ochránil váš počítač“), protože EXE
+není digitálně podepsané. Klikni na **Další informace → Přesto spustit**.
+
 ## Ovládání
 
 | Klávesa | Co dělá |
