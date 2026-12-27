@@ -1,11 +1,5 @@
 # Šablona promptu pro další makro
 
-Zkopíruj text v rámečku, doplň hranaté závorky a co neplatí, smaž. Je pro AI, která vidí soubory v tomhle počítači
-(třeba Claude Code).
-
-**Jak natočit video:** celé jedno kolo od začátku až po restart, na celou obrazovku a se zobrazenými klávesami. Kameru si nastav
-hned na začátku a před důležitým klikem vteřinu počkej.
-
 ```text
 Udělej mi makro do mé aplikace Makra, které bude hrát hru stejně jako já ve videu. Chci, aby bylo co nejspolehlivější.
 
@@ -48,4 +42,7 @@ PRAVIDLA
 - Než začneš, řekni mi, jak jsi to pochopil, a zeptej se na nejasnosti.
 - Nezavírej Makru ani hru bez zeptání. Když zrovna nějaké makro hraje, na nic nesahej.
 - Když se něco zasekne, nejdřív si přečti %APPDATA%\Makra\posledni-prehravani.txt.
+
+DODATEČNÉ INFORMACE
+
 ```

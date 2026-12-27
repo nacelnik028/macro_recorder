@@ -1,0 +1,25 @@
+# TDS – Wretched Front
+
+Makro pro Tower Defense Simulator, mapa Wretched Front, Hardcore. Postaví 19 věží v pořadí z videa, po prohře dá
+Restart Match a hraje znovu, dokud ho nezastavíš. Potřebuje Makru 1.3 (krok „Srovnat polohu“).
+
+Platí pro obrazovku 3840×2160 a hru na celou obrazovku. Sloty: 1 Farm, 2 Boomerang, 3 Crook Boss, 4 Minigunner.
+
+## Použití
+
+1. Vejdi do mapy a na nic nesahej. Makro spusť, když vidíš READY a bránu před sebou.
+2. Makro sklopí a oddálí kameru, dojde na místo a dorovná ho podle obrázku mapy.
+3. Můžeš ho spustit i uprostřed zápasu, když postava stojí na místě z videa.
+
+Nikdy neklikne na Return To Lobby, Restart Wave, Sell ani zámek rychlosti. Tikety neutrácí.
+
+## Soubory
+
+| Soubor | K čemu je |
+|---|---|
+| `generator.py` | složí makro: `python tools/tds-wretched/generator.py vystup.makro` |
+| `obrazky/` | výřezy z videa, podle kterých se makro dívá |
+| `kontrola.ps1` | ověří všechny barvy, čísla a obrázky na snímcích z videa |
+| `simulace.ps1` | zahraje makro na simulované hře i s poruchami |
+
+Když hra změní vzhled, natoč nové video, uprav časy a oblasti ve `VYREZY`, pusť `generator.py --vyrezy` a pak `kontrola.ps1`.
