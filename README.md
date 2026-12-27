@@ -31,7 +31,7 @@ která ho přehraje odkudkoli.
 - Psaní se nahraje jako jeden krok „Napsat text“, zkratka (Ctrl+C) nebo držená klávesa taky jako jeden.
   Pro hry jde spojování psaní v Nastavení vypnout.
 - Dvojklikem krok upravíš: pozici kliku (tlačítko **Zaměřit**), klávesu, pauzu, text a tempo psaní.
-- **Přidat krok** umí vložit klik, klávesu, text, pauzu, kolečko, čekání na barvu, číslo nebo obrázek, značku a skok.
+- **Přidat krok** umí vložit klik, klávesu, text, pauzu, kolečko, čekání na barvu, číslo nebo obrázek, srovnání polohy, značku a skok.
 - Ke každému kroku jde napsat poznámku, k čemu je.
 - Pauza před krokem může být pokaždé trochu jiná: v úpravě kroku vyplň **Náhodně přidat až**.
 - **Otočení kamery** ve hrách: když hra při držení pravého tlačítka drží kurzor na místě, nahraje se skutečný posun myši.
@@ -47,6 +47,7 @@ Makro může počkat, až na obrazovce něco nastane:
 - **Čekat na číslo**: přečte číslo ve vybrané oblasti (třeba peníze ve hře) a čeká, až bude aspoň nebo nejvýš tolik, kolik zadáš.
   Oblast vyber těsně kolem čísla. Hned po vybrání aplikace ukáže, co přečetla.
 - **Čekat na obrázek**: porovnává vybrané místo s obrázkem a čeká, až bude stejné.
+- **Srovnat polohu** (hry s kamerou shora): najde kus mapy na obrazovce a krátkými stisky W, A, S, D dovede postavu tam, kde mapa sedí s obrázkem. Když mapu nevidí, nikam nejde.
 
 U každého čekání zvolíš, jak dlouho nejvýš čekat a co potom: zastavit makro, pokračovat, nebo skočit na značku.
 

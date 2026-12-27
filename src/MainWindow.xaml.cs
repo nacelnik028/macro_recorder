@@ -635,7 +635,7 @@ namespace Makra
             for (int i = idx; i >= 0 && part == null; i--) if (steps[i].IsLabel) part = steps[i].Text;
             string what = !a.IsCondition || a.Watch ? (part == null ? "Přehrávám" : null)
                 : !string.IsNullOrEmpty(a.Note) ? "čekám: " + a.Note
-                : a.Kind == ActionKind.WaitNumber ? "čekám na číslo" : a.Kind == ActionKind.WaitImage ? "čekám na obrázek" : "čekám na barvu";
+                : a.Kind == ActionKind.WaitNumber ? "čekám na číslo" : a.Kind == ActionKind.WaitImage ? "čekám na obrázek" : a.Kind == ActionKind.Align ? "srovnávám polohu" : "čekám na barvu";
             string text = part ?? "";
             if (what != null) text += (text.Length > 0 ? dot : "") + what;
             text = char.ToUpper(text[0]) + text.Substring(1) + dot + "krok " + (idx + 1) + "/" + steps.Count;
@@ -689,7 +689,7 @@ namespace Makra
         {
             if (r.Outcome != PlayOutcome.Timeout) return r.Error;
             var a = _playingSteps[r.Step];
-            string what = a.Kind == ActionKind.WaitNumber ? "číslo nebylo " + a.NumberText
+            string what = a.Kind == ActionKind.Align ? "poloha se nesrovnala" : a.Kind == ActionKind.WaitNumber ? "číslo nebylo " + a.NumberText
                 : (a.Kind == ActionKind.WaitImage ? "obrázek" : "barva " + a.ColorText) +
                   (a.UntilGone ? " nezmizel" : " se neobjevil") + (a.Kind == ActionKind.WaitImage ? "" : "a");
             return (string.IsNullOrEmpty(a.Note) ? "" : a.Note + " – ") + what + " do " + Fmt.Ms(a.Timeout) + " (" + r.Error + ")";

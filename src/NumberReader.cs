@@ -49,7 +49,7 @@ namespace Makra
         {
             if (px == null || w < 3 || h < MinHeight || px.Length < w * h) return null;
             // podruhe podle jasu: u vyhlazovani ClearType ma okraj kazde cary jinou barvu
-            return Read(Coverage(px, w * h, true), w, h) ?? Read(Coverage(px, w * h, false), w, h);
+            return Read(Coverage(px, w * h, true), w, h) ?? Read(Coverage(px, w * h, false), w, h) ?? Read(Outlined(px, w, h), w, h);
         }
 
         private static int? Read(float[] cover, int w, int h)
@@ -81,6 +81,35 @@ namespace Makra
             if (top - back < 80) return null;
             var c = new float[n];
             for (int i = 0; i < n; i++) c[i] = Math.Max(0f, Math.Min(1f, (low[i] - back) / (float)(top - back)));
+            return c;
+        }
+
+        /// <summary>
+        /// Bile pismo s tmavym okrajem na svetlem podkladu (cisla ve hrach). Podklad je vsechno svetle, kam se jde dostat
+        /// od kraje oblasti, do cislic se pres jejich okraj nedostane.
+        /// </summary>
+        private static float[] Outlined(int[] px, int w, int h)
+        {
+            const int edge = 110;
+            int n = w * h;
+            var low = new int[n];
+            for (int i = 0; i < n; i++) low[i] = Math.Min((px[i] >> 16) & 0xFF, Math.Min((px[i] >> 8) & 0xFF, px[i] & 0xFF));
+            if (low.Max() < 230 || low.Min() > 80) return null;
+            var stack = new Stack<int>();
+            for (int x = 0; x < w; x++) { stack.Push(x); stack.Push(n - 1 - x); }
+            for (int y = 0; y < h; y++) { stack.Push(y * w); stack.Push(y * w + w - 1); }
+            while (stack.Count > 0)
+            {
+                int p = stack.Pop(), x = p % w;
+                if (low[p] < edge) continue;
+                low[p] = 0;
+                if (x > 0) stack.Push(p - 1);
+                if (x < w - 1) stack.Push(p + 1);
+                if (p >= w) stack.Push(p - w);
+                if (p < n - w) stack.Push(p + w);
+            }
+            var c = new float[n];
+            for (int i = 0; i < n; i++) c[i] = Math.Max(0f, (low[i] - 40) / 215f);
             return c;
         }
 

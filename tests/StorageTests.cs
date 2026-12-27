@@ -56,6 +56,23 @@ namespace Makra.Testy
         }
 
         [Test]
+        public static void Srovnani_polohy_se_ulozi_a_je_videt()
+        {
+            var m = new Macro { Name = "Chůze" };
+            m.Actions.Add(new MacroAction
+            {
+                Kind = ActionKind.Align, X = 3, Y = 4, AreaWidth = 50, AreaHeight = 40, Image = "abc", Match = 60, Tolerance = 12, Timeout = 20000,
+                Watch = true, UntilGone = true, Then = "A"
+            });
+            Storage.Save(m);
+            var a = Storage.LoadAll().Macros.Single().Actions.Single();
+            Check.True(a.Kind == ActionKind.Align && a.Image == "abc" && a.Match == 60 && a.Tolerance == 12 && a.AreaWidth == 50, "hodnoty");
+            Check.True(!a.Watch && !a.UntilGone, "na pozadí srovnávat nejde");
+            Check.Equal("Srovnat polohu", a.Title, "název");
+            Check.True(a.Detail.StartsWith("na 12 bodů") && a.Detail.Contains("20 s") && a.Glyph.Length == 1, "popis: " + a.Detail);
+        }
+
+        [Test]
         public static void Nahodna_pauza_se_ulozi_a_je_videt()
         {
             var m = new Macro { Name = "Skoky" };

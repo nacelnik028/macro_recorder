@@ -53,6 +53,22 @@ namespace Makra
         private const int WatchMs = 200;
         /// <summary>Jak dlouho musi byt okno zpatky vepredu, nez se pokracuje.</summary>
         private const int ReturnMs = 300;
+        /// <summary>Kratsi stisk je tuknuti: kdyz ho prerusi prepnuti okna, po navratu se neopakuje, hra uz ho dostala.</summary>
+        private const int TapMs = 200;
+        private bool _tap;
+
+        // srovnani polohy
+        /// <summary>Jak daleko od puvodniho mista se obrazek hleda (body).</summary>
+        public const int AlignRange = 600;
+        /// <summary>Kratsi stisk by hra mohla prehlednout, delsi by pri spatnem odhadu rychlosti zasel daleko.</summary>
+        private const int MinStepMs = 25, MaxStepMs = 500;
+        /// <summary>Nez se postava zastavi a kamera ustali.</summary>
+        private const int SettleMs = 250;
+        /// <summary>Po tolika stiscich staci dvojnasobna odchylka, jemneji uz to postava zjevne neumi.</summary>
+        private const int FineSteps = 12;
+        private const int KeyW = 0x57, KeyA = 0x41, KeyS = 0x53, KeyD = 0x44;
+        /// <summary>O kolik bodu za ms se mapa pri chuzi posouva. Pri srovnavani se opravuje podle skutecnosti.</summary>
+        private double _walkSpeed = 0.5;
 
         private sealed class TimeoutReached : Exception
         {
@@ -76,12 +92,12 @@ namespace Makra
         private sealed class HeldKey
         {
             public int Scan;
-            public bool Ext;
+            public bool Ext, Tap;
         }
 
         private readonly IInputSink _input;
         private readonly IScreen _screen;
-        private readonly bool[] _buttonsDown = new bool[5];
+        private readonly bool[] _buttonsDown = new bool[5], _buttonTaps = new bool[5];
         private readonly Dictionary<int, HeldKey> _keysDown = new Dictionary<int, HeldKey>();
         private readonly List<Watcher> _watchers = new List<Watcher>();
         private readonly Dictionary<MacroAction, int> _jumps = new Dictionary<MacroAction, int>();
@@ -230,7 +246,7 @@ namespace Makra
                 return;
             }
             foreach (var a in r.Actions)
-                if (a.Kind == ActionKind.WaitImage) _patterns[a] = ImagePattern.TryParse(a.Image);
+                if (a.HasImage) _patterns[a] = ImagePattern.TryParse(a.Image);
         }
 
         /// <summary>Provede krok a vrati index dalsiho.</summary>
@@ -308,10 +324,11 @@ namespace Makra
                 if (!InFront()) back.Reset();
                 else back.Start();
             }
-            foreach (var k in keys) Key(k.Key, k.Value.Scan, k.Value.Ext, true);
+            _tap = false;
+            foreach (var k in keys) if (!k.Value.Tap) Key(k.Key, k.Value.Scan, k.Value.Ext, true);
             for (int b = 0; b < buttons.Length; b++)
             {
-                if (!buttons[b]) continue;
+                if (!buttons[b] || _buttonTaps[b]) continue;
                 _input.MoveExact(_lastX, _lastY);
                 Button(b, true);
             }
@@ -362,6 +379,7 @@ namespace Makra
         /// <summary>Vrati znacku, na kterou se ma skocit, nebo null.</summary>
         private string Execute(MacroAction a, ref double t, double speed)
         {
+            _tap = (a.Kind == ActionKind.KeyPress || a.Kind == ActionKind.Click) && a.Hold < TapMs;
             switch (a.Kind)
             {
                 case ActionKind.Label:
@@ -393,6 +411,11 @@ namespace Makra
                     bool met = WaitFor(a);
                     t = Now;
                     return met ? a.Then : a.Else;
+
+                case ActionKind.Align:
+                    bool there = Align(a);
+                    t = Now;
+                    return there ? a.Then : a.Else;
 
                 case ActionKind.Move:
                     if (a.Points != null)
@@ -580,6 +603,90 @@ namespace Makra
             }
         }
 
+        /// <summary>Kratkymi kroky dojde tam, kde obrazek sedi. Kdyz ho nevidi, nikam nejde. false = vyprsel cas.</summary>
+        private bool Align(MacroAction a)
+        {
+            double start = Now;
+            int steps = 0;
+            while (true)
+            {
+                Checkpoint();
+                CheckRules();
+                var s = Locate(a);
+                if (s != null)
+                {
+                    if (Fits(a, s, steps))
+                    {
+                        // postava muze jeste dochazet, proto dve mereni po sobe
+                        Rest(SettleMs / 2);
+                        s = Locate(a);
+                        if (s != null && Fits(a, s, steps))
+                        {
+                            Trace(a.Title.ToLower() + ConditionText(a) + ": ano po " + Fmt.Ms((long)(Now - start)) + ", kroků " + steps + ", " + _seen);
+                            return true;
+                        }
+                    }
+                    else if (!Late(a, start))
+                    {
+                        Walk(a, s);
+                        steps++;
+                    }
+                }
+                if (Late(a, start))
+                {
+                    Trace(a.Title.ToLower() + ConditionText(a) + ": ne do " + Fmt.Ms(a.Timeout) + ", kroků " + steps + ", " + _seen);
+                    if (a.StopOnTimeout && a.Else == null) throw new TimeoutReached(_seen);
+                    return false;
+                }
+                Thread.Sleep(PollMs);
+            }
+        }
+
+        private bool Late(MacroAction a, double start) { return a.Timeout > 0 && Now - start >= a.Timeout; }
+
+        private static bool Fits(MacroAction a, ImageShift s, int steps)
+        {
+            return Math.Max(Math.Abs(s.X), Math.Abs(s.Y)) <= a.Tolerance * (steps < FineSteps ? 1 : 2);
+        }
+
+        /// <summary>null = obrazek neni videt nebo nesedi dost.</summary>
+        private ImageShift Locate(MacroAction a)
+        {
+            var finder = _screen as IImageFinder;
+            var s = finder == null ? null : finder.Locate(a.X, a.Y, a.AreaWidth, a.AreaHeight, AlignRange, _patterns[a]);
+            if (s == null)
+            {
+                _seen = "obrazovka nejde přečíst";
+                return null;
+            }
+            string match = "shoda " + s.Match.ToString("0.0", CultureInfo.InvariantCulture) + " %";
+            _seen = s.Match < a.Match ? "obrázek není vidět, " + match : "vedle o " + s.X + ", " + s.Y + " bodů, " + match;
+            return s.Match < a.Match ? null : s;
+        }
+
+        /// <summary>Jeden stisk ve smeru, ve kterem to chybi vic. Podle vysledku opravi odhad rychlosti.</summary>
+        private void Walk(MacroAction a, ImageShift from)
+        {
+            bool side = Math.Abs(from.X) >= Math.Abs(from.Y);
+            int d = side ? from.X : from.Y;
+            int vk = side ? (d > 0 ? KeyD : KeyA) : (d > 0 ? KeyS : KeyW);
+            double ms = Math.Max(MinStepMs, Math.Min(MaxStepMs, Math.Abs(d) / _walkSpeed));
+            Key(vk, KeyNames.ScanFor(vk), false, true);
+            Rest(ms);
+            Key(vk, KeyNames.ScanFor(vk), false, false);
+            Rest(SettleMs);
+            var to = Locate(a);
+            if (to == null) return;
+            int moved = Math.Abs(d - (side ? to.X : to.Y));
+            if (ms >= 60 && moved >= 10) _walkSpeed = Math.Max(0.05, Math.Min(5, (_walkSpeed + moved / ms) / 2));
+        }
+
+        private void Rest(double ms)
+        {
+            double t = Now + ms;
+            WaitUntil(ref t);
+        }
+
         private static string ConditionText(MacroAction a)
         {
             string note = string.IsNullOrEmpty(a.Note) ? "" : " [" + a.Note + "]";
@@ -593,13 +700,14 @@ namespace Makra
             if (b < 0 || b >= _buttonsDown.Length) b = 0;
             _input.Button(b, down);
             _buttonsDown[b] = down;
+            if (down) _buttonTaps[b] = _tap;
             if (b == 1 && !down) _turning = false;
         }
 
         private void Key(int vk, int scan, bool ext, bool down)
         {
             _input.Key(vk, scan, ext, down);
-            if (down) _keysDown[vk] = new HeldKey { Scan = scan, Ext = ext };
+            if (down) _keysDown[vk] = new HeldKey { Scan = scan, Ext = ext, Tap = _tap };
             else _keysDown.Remove(vk);
         }
 

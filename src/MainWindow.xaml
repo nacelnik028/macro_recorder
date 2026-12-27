@@ -19,6 +19,7 @@
             <MenuItem Header="Čekat na barvu" Tag="&#xE790;" Click="AddWaitColor_Click" />
             <MenuItem Header="Čekat na číslo" Tag="&#xE8EF;" Click="AddWaitNumber_Click" />
             <MenuItem Header="Čekat na obrázek" Tag="&#xEB9F;" Click="AddWaitImage_Click" />
+            <MenuItem Header="Srovnat polohu" Tag="&#xE819;" Click="AddAlign_Click" />
             <Separator />
             <MenuItem Header="Značka" Tag="&#xE8EC;" Click="AddLabel_Click" />
             <MenuItem Header="Skočit na značku" Tag="&#xE72A;" Click="AddJump_Click" />

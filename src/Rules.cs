@@ -64,7 +64,8 @@ namespace Makra
                     if (Find(steps, to) < 0) return "značka „" + to.Trim() + "“ v makru není";
                     if (IsAmbiguous(steps, to)) return "značka „" + to.Trim() + "“ je v makru víckrát";
                 }
-                if (a.Kind == ActionKind.WaitImage && ImagePattern.TryParse(a.Image) == null) return "chybí obrázek, na který se má čekat";
+                if (a.HasImage && ImagePattern.TryParse(a.Image) == null)
+                    return a.Kind == ActionKind.Align ? "chybí obrázek, podle kterého se má srovnat poloha" : "chybí obrázek, na který se má čekat";
             }
             index = 0;
             return null;

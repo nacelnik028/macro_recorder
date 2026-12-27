@@ -560,6 +560,7 @@ namespace Makra
 
         private void AddWaitNumber_Click(object sender, RoutedEventArgs e) { AddStep(NewWaitNumber()); }
         private void AddWaitImage_Click(object sender, RoutedEventArgs e) { AddStep(NewWaitImage()); }
+        private void AddAlign_Click(object sender, RoutedEventArgs e) { AddStep(NewAlign()); }
         private void AddLabel_Click(object sender, RoutedEventArgs e) { AddStep(new MacroAction { Kind = ActionKind.Label }); }
         private void AddJump_Click(object sender, RoutedEventArgs e) { AddStep(new MacroAction { Kind = ActionKind.Jump }); }
 
@@ -571,6 +572,11 @@ namespace Makra
         internal static MacroAction NewWaitImage()
         {
             return new MacroAction { Kind = ActionKind.WaitImage, Match = 90, Timeout = 30000, StopOnTimeout = true };
+        }
+
+        internal static MacroAction NewAlign()
+        {
+            return new MacroAction { Kind = ActionKind.Align, Match = 60, Tolerance = 12, Timeout = 30000, StopOnTimeout = true };
         }
 
         private static Native.POINT CursorPos()

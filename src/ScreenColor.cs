@@ -23,8 +23,15 @@ namespace Makra
         string FrontApp();
     }
 
+    /// <summary>Obrazovka, na ktere jde hledat posunuta predloha (krok Srovnat polohu).</summary>
+    public interface IImageFinder
+    {
+        /// <summary>Najde predlohu nejvys range bodu od oblasti. null = obrazovka nejde precist.</summary>
+        ImageShift Locate(int x, int y, int w, int h, int range, ImagePattern pattern);
+    }
+
     /// <summary>Cteni obrazovky ve skutecnych pixelech.</summary>
-    public sealed class ScreenColor : IScreen, IDisposable
+    public sealed class ScreenColor : IScreen, IImageFinder, IDisposable
     {
         private Bitmap _bmp;
         private int[] _px = new int[0];
@@ -49,6 +56,15 @@ namespace Makra
         {
             if (!GrabWhole(x, y, w, h)) return null;
             return pattern.Similarity(_px, w, h);
+        }
+
+        public ImageShift Locate(int x, int y, int w, int h, int range, ImagePattern pattern)
+        {
+            var area = new Rectangle(x, y, w, h);
+            var all = VirtualScreen();
+            if (w <= 0 || h <= 0 || !all.Contains(area)) return null;
+            var r = Rectangle.Intersect(Rectangle.Inflate(area, range, range), all);
+            return Grab(r) ? pattern.Find(_px, r.Width, r.Height, w, h, x - r.X, y - r.Y) : null;
         }
 
         public string FrontApp()

@@ -89,6 +89,12 @@
             <TextBox x:Name="LimitBox" Width="90" HorizontalAlignment="Left" PreviewTextInput="Digits_PreviewTextInput" />
         </StackPanel>
 
+        <!-- Srovnani polohy -->
+        <StackPanel x:Name="AlignPanel" Style="{StaticResource Section}">
+            <TextBlock Style="{StaticResource Caption}" FontSize="12.5" TextWrapping="Wrap"
+                       Text="Postav se ve hře na správné místo, srovnej kameru a vyber kus mapy bez postavy a bez tlačítek. Makro pak postavu krátkými stisky W, A, S, D dovede tam, kde mapa vypadá stejně. Kamera musí být shora." />
+        </StackPanel>
+
         <!-- Cekani na neco na obrazovce -->
         <StackPanel x:Name="ConditionPanel" Style="{StaticResource Section}">
             <TextBlock Text="Jak" Style="{StaticResource Label}" />
@@ -176,8 +182,12 @@
             <TextBlock Text="Jak přesně musí sedět (%)" Style="{StaticResource Label}" />
             <StackPanel Orientation="Horizontal">
                 <TextBox x:Name="MatchBox" Width="84" MaxLength="3" PreviewTextInput="Digits_PreviewTextInput" />
-                <TextBlock Text="90 je běžná hodnota, 98 pozná i malé posunutí" Style="{StaticResource Caption}" FontSize="12.5"
+                <TextBlock x:Name="MatchHint" Text="90 je běžná hodnota, 98 pozná i malé posunutí" Style="{StaticResource Caption}" FontSize="12.5"
                            VerticalAlignment="Center" Margin="12,0,0,0" />
+            </StackPanel>
+            <StackPanel x:Name="AlignTolPanel" Margin="0,14,0,0">
+                <TextBlock Text="O kolik bodů může být mapa vedle" Style="{StaticResource Label}" />
+                <TextBox x:Name="AlignTolBox" Width="84" MaxLength="3" HorizontalAlignment="Left" PreviewTextInput="Digits_PreviewTextInput" />
             </StackPanel>
         </StackPanel>
 

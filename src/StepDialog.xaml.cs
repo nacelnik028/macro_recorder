@@ -81,6 +81,7 @@ namespace Makra
                 case ActionKind.WaitColor: HeaderText.Text = "Čekat na barvu"; break;
                 case ActionKind.WaitNumber: HeaderText.Text = "Čekat na číslo"; break;
                 case ActionKind.WaitImage: HeaderText.Text = "Čekat na obrázek"; break;
+                case ActionKind.Align: HeaderText.Text = "Srovnat polohu"; break;
                 case ActionKind.Label: HeaderText.Text = "Značka"; break;
                 case ActionKind.Jump: HeaderText.Text = "Skočit na značku"; break;
                 case ActionKind.Move: HeaderText.Text = "Pohyb myši"; break;
@@ -146,6 +147,7 @@ namespace Makra
             (_a.Below ? NbAtMost : NbAtLeast).IsChecked = true;
             ValueBox.Text = _a.Value.ToString();
             MatchBox.Text = _a.Match.ToString();
+            AlignTolBox.Text = _a.Tolerance.ToString();
             ShowImage(_a.Image);
 
             TextValueBox.Text = _a.Text ?? "";
@@ -162,7 +164,8 @@ namespace Makra
         private bool IsKeyKind { get { return _a.IsKey; } }
         private bool IsColorKind { get { return _a.Kind == ActionKind.WaitColor; } }
         private bool IsNumberKind { get { return _a.Kind == ActionKind.WaitNumber; } }
-        private bool IsImageKind { get { return _a.Kind == ActionKind.WaitImage; } }
+        private bool IsImageKind { get { return _a.HasImage; } }
+        private bool IsAlignKind { get { return _a.Kind == ActionKind.Align; } }
 
         /// <summary>Krok se diva na oblast, ne na jeden bod.</summary>
         private bool UsesArea { get { return IsNumberKind || IsImageKind || (IsColorKind && WaArea.IsChecked == true); } }
@@ -176,7 +179,10 @@ namespace Makra
             bool watch = RwWatch.IsChecked == true, condition = !_bulk && _a.IsCondition;
             Show(LabelPanel, !_bulk && _a.IsLabel);
             Show(JumpPanel, !_bulk && _a.Kind == ActionKind.Jump);
-            Show(ConditionPanel, condition);
+            Show(ConditionPanel, condition && !IsAlignKind);
+            Show(AlignPanel, !_bulk && IsAlignKind);
+            Show(AlignTolPanel, IsAlignKind);
+            Show(MatchHint, !IsAlignKind);
             Show(AppearPanel, IsColorKind || IsImageKind);
             Show(WherePanel, IsColorKind);
             Show(ColorPanel, !_bulk && IsColorKind);
@@ -185,7 +191,7 @@ namespace Makra
             Show(ThenPanel, condition);
             Show(ThenChips, !watch);
             Show(ThenPick, watch || ThJump.IsChecked == true);
-            ThenLabel.Text = watch ? "Když nastane, skočit na značku" : "Až se to stane";
+            ThenLabel.Text = watch ? "Když nastane, skočit na značku" : IsAlignKind ? "Až postava stojí na místě" : "Až se to stane";
             Show(TimeoutPanel, condition && !watch);
             Show(ElsePick, ToJump.IsChecked == true);
             Show(NotePanel, !_bulk);
@@ -289,7 +295,7 @@ namespace Makra
                     ? "Teď je tam číslo " + n.Value + "."
                     : "Číslo se tam teď nepodařilo přečíst. Vyber oblast těsně kolem něj, bez dalších znaků vlevo.";
             }
-            if (IsImageKind && px != null) ShowImage(ImagePattern.FromPixels(px, w, h).ToString());
+            if (IsImageKind && px != null) ShowImage(ImagePattern.FromPixels(px, w, h, IsAlignKind ? ImagePattern.MaxSideAlign : ImagePattern.MaxSide).ToString());
         }
 
         private void ShowImage(string image)
@@ -493,6 +499,12 @@ namespace Makra
                 if (!ReadInt(MatchBox, 1, 100, "Shoda", out match)) return false;
                 r.Image = _image;
                 r.Match = match;
+                int off;
+                if (IsAlignKind)
+                {
+                    if (!ReadInt(AlignTolBox, 2, 255, "Povolená odchylka", out off)) return false;
+                    r.Tolerance = off;
+                }
             }
             r.AreaWidth = w;
             r.AreaHeight = h;

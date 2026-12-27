@@ -191,6 +191,31 @@ namespace Makra.Testy
             Check.Equal("57↓ 57↑ 57↓ 57↑ 41↓ 41↑", s.Input.Log, "po návratu pokračuje tam, kde přestalo");
         }
 
+        /// <summary>Prehraje krok, pri jehoz stisku se na chvili prepne okno, a vrati, kolikrat se stisklo.</summary>
+        private static int PressesWhenSwitched(MacroAction a, string press)
+        {
+            var s = new Session { OnlyIn = "hra" };
+            bool switched = false;
+            s.Input.OnEvent = () =>
+            {
+                if (s.Input.Log.EndsWith("↑")) s.Screen.Front = "hra";
+                else if (!switched && s.Input.Log.EndsWith(press)) { switched = true; s.Screen.Front = "jiné"; }
+            };
+            s.Start(1, 0, 1, new MacroAction { Kind = ActionKind.MouseDown, Button = 1 }, a, new MacroAction { Kind = ActionKind.MouseUp, Button = 1 }, Key('A')).Wait();
+            Check.Equal(PlayOutcome.Finished, s.Result.Outcome, "výsledek");
+            Check.Equal(2, s.Input.Count("b1↓"), "tlačítko držené i mimo tenhle krok se po návratu zase stiskne");
+            Check.True(s.Input.Log.EndsWith("41↓ 41↑"), "další krok proběhl: " + s.Input.Log);
+            return s.Input.Count(press);
+        }
+
+        [Test]
+        public static void Tuknuti_prerusene_prepnutim_okna_se_neopakuje()
+        {
+            Check.Equal(1, PressesWhenSwitched(new MacroAction { Kind = ActionKind.KeyPress, Vk = 'E', Hold = 100 }, "45↓"), "klávesa už se stiskla, podruhé by třeba koupila navíc");
+            Check.Equal(1, PressesWhenSwitched(new MacroAction { Kind = ActionKind.Click, Hold = 100 }, "b0↓"), "klik už proběhl");
+            Check.Equal(2, PressesWhenSwitched(new MacroAction { Kind = ActionKind.KeyPress, Vk = 'W', Hold = 400 }, "57↓"), "dlouhé držení po návratu pokračuje");
+        }
+
         [Test]
         public static void Cas_mimo_okno_se_nepocita()
         {

@@ -512,6 +512,34 @@ namespace Makra.Testy
         }
 
         [Test]
+        public static void Srovnani_polohy_se_nastavi_v_dialogu()
+        {
+            var w = OpenWith(LabelStep("Stavba"));
+            var d = new StepDialog(MainWindow.NewAlign(), true, w);
+            bool ok = Dialog(d, () =>
+            {
+                Check.Equal(Visibility.Collapsed, d.ConditionPanel.Visibility, "na pozadí srovnávat nejde");
+                Check.Equal(Visibility.Visible, d.AlignTolPanel.Visibility, "odchylka");
+                Click(ButtonIn(d, "Uložit"));
+                Check.True(d.IsVisible, "bez obrázku nejde uložit");
+                using (var bmp = NumberReaderTests.Draw("OK 5", "Arial", 40, System.Drawing.Color.White, System.Drawing.Color.SeaGreen))
+                    d.UseRegion(5, 6, bmp.Width, bmp.Height, NumberReaderTests.Pixels(bmp));
+                d.AlignTolBox.Text = "9";
+                d.ThJump.IsChecked = true;
+                d.ThenPick.Value = "Stavba";
+                Pump();
+                Picture(d, "srovnat");
+                Click(ButtonIn(d, "Uložit"));
+            });
+            Check.True(ok, "uloží se");
+            var r = d.Result;
+            Check.True(ImagePattern.TryParse(r.Image) != null && r.Tolerance == 9 && r.Match == 60 && r.Then == "Stavba" && !r.Watch && r.AreaWidth > 0, "volby");
+            var again = new StepDialog(r.Clone(), false, w);
+            Dialog(again, () => Check.True(again.AlignTolBox.Text == "9" && again.ImagePreview.Source != null, "volby se znovu načtou"));
+            w.Close();
+        }
+
+        [Test]
         public static void Uprava_kroku_nemeni_presne_hodnoty()
         {
             var w = Open();

@@ -26,7 +26,9 @@ namespace Makra
         WaitImage = 13,
         /// <summary>Pojmenovane misto v makru, na ktere jde skocit. Jmeno je v Text.</summary>
         Label = 14,
-        Jump = 15
+        Jump = 15,
+        /// <summary>Dojde postavou (W, A, S, D) na misto, kde je na obrazovce stejny obrazek jako v predloze.</summary>
+        Align = 16
     }
 
     [Flags]
@@ -87,7 +89,7 @@ namespace Makra
         [DataMember(Name = "rh", EmitDefaultValue = false)] public int AreaHeight;
         /// <summary>Barva 0xRRGGBB.</summary>
         [DataMember(Name = "c", EmitDefaultValue = false)] public int Color;
-        /// <summary>Nejvetsi povoleny rozdil v kazde slozce barvy (0-255).</summary>
+        /// <summary>Nejvetsi povoleny rozdil v kazde slozce barvy (0-255). U srovnani polohy povolena odchylka v bodech.</summary>
         [DataMember(Name = "tol", EmitDefaultValue = false)] public int Tolerance;
         /// <summary>true = ceka, az barva zmizi.</summary>
         [DataMember(Name = "wg", EmitDefaultValue = false)] public bool UntilGone;
@@ -157,7 +159,13 @@ namespace Makra
         /// <summary>Krok, ktery se diva na obrazovku.</summary>
         public bool IsCondition
         {
-            get { return Kind == ActionKind.WaitColor || Kind == ActionKind.WaitNumber || Kind == ActionKind.WaitImage; }
+            get { return Kind == ActionKind.WaitColor || Kind == ActionKind.WaitNumber || HasImage; }
+        }
+
+        /// <summary>Krok, ktery ma predlohu z obrazovky.</summary>
+        public bool HasImage
+        {
+            get { return Kind == ActionKind.WaitImage || Kind == ActionKind.Align; }
         }
 
         public bool IsLabel { get { return Kind == ActionKind.Label; } }
@@ -189,6 +197,7 @@ namespace Makra
                     case ActionKind.WaitImage: return "\uEB9F";
                     case ActionKind.Label: return "\uE8EC";
                     case ActionKind.Jump: return "\uE72A";
+                    case ActionKind.Align: return "\uE819";
                 }
                 return "";
             }
@@ -229,6 +238,7 @@ namespace Makra
                     case ActionKind.Label: return "Značka";
                     case ActionKind.Jump: return "Skočit na značku";
                     case ActionKind.Turn: return "Otočení kamery";
+                    case ActionKind.Align: return "Srovnat polohu";
                 }
                 return "?";
             }
@@ -287,6 +297,8 @@ namespace Makra
                         return NumberText + "   ·   " + OutcomeText + "   ·   " + PlaceText;
                     case ActionKind.WaitImage:
                         return "shoda aspoň " + Match + " %   ·   " + OutcomeText + "   ·   " + PlaceText;
+                    case ActionKind.Align:
+                        return "na " + Tolerance + " " + Fmt.Plural(Tolerance, "bod", "body", "bodů") + "   ·   " + OutcomeText + "   ·   " + PlaceText;
                     case ActionKind.Label:
                         return Text ?? "";
                     case ActionKind.Jump:
@@ -426,6 +438,7 @@ namespace Makra
             Timeout = Math.Max(0, Timeout);
             Limit = Math.Max(0, Limit);
             Match = Math.Max(0, Math.Min(100, Match));
+            if (Kind == ActionKind.Align) Watch = UntilGone = false; // postava musi dojit hned, na pozadi to nejde
             if (string.IsNullOrWhiteSpace(Then)) Then = null;
             if (string.IsNullOrWhiteSpace(Else)) Else = null;
             if (Points != null)
