@@ -102,3 +102,5 @@ powershell -ExecutionPolicy Bypass -File .\testy.ps1
 
 Sestaví aplikaci i testy a testy spustí. Stačí k tomu Windows, nic dalšího se neinstaluje. Testy pracují ve vlastní dočasné složce,
 uložených maker se nedotknou a nic neklikají ani nepíšou.
+
+Ve složce [tools/tds](tools/tds/README.md) je vzor, jak složité makro sestavit skriptem a vyzkoušet na simulované hře.
