@@ -10,10 +10,20 @@ namespace Makra
 {
     public partial class App : Application
     {
+        private const string ShowEventName = "Makra.Show.7B1E2C55";
         private static Mutex _mutex;
+        private static EventWaitHandle _showSignal;
+
+        /// <summary>Testy si okna oteviraji samy a nesmi se potkat s aplikaci, kterou ma uzivatel spustenou.</summary>
+        internal static bool Testing;
 
         protected override void OnStartup(StartupEventArgs e)
         {
+            if (Testing)
+            {
+                base.OnStartup(e);
+                return;
+            }
             bool created;
             _mutex = new Mutex(true, "Makra.SingleInstance.7B1E2C55", out created);
             if (!created)
@@ -36,6 +46,13 @@ namespace Makra
 
             var w = new MainWindow();
             MainWindow = w;
+            SessionEnding += (s, a) => w.AllowExit(); // vypinani Windows nesmi zastavit bezeni u hodin
+
+            // druhe spusteni jen ukaze uz bezici okno, i kdyz je schovane u hodin
+            _showSignal = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName);
+            ThreadPool.RegisterWaitForSingleObject(_showSignal,
+                (s, timedOut) => Dispatcher.BeginInvoke(new Action(w.ShowFromTray)), null, Timeout.Infinite, false);
+
             w.Show();
         }
 
@@ -50,6 +67,15 @@ namespace Makra
 
         private static void ActivateRunningInstance()
         {
+            try
+            {
+                Native.AllowSetForegroundWindow(-1);
+                using (var signal = EventWaitHandle.OpenExisting(ShowEventName)) signal.Set();
+                return;
+            }
+            catch (WaitHandleCannotBeOpenedException) { } // bezi jeste verze 1.0
+            catch (Exception ex) { Log("Druhe spusteni: " + ex.Message); }
+
             try
             {
                 var me = Process.GetCurrentProcess();

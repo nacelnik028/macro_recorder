@@ -7,27 +7,32 @@ using System.Windows.Threading;
 
 namespace Makra
 {
-    public enum Hotkey { Record, Play, Stop }
-
     public class RawEvent
     {
-        public const int Move = 0, Down = 1, Up = 2, Wheel = 3, HWheel = 4, KeyDown = 5, KeyUp = 6;
+        public const int Move = 0, Down = 1, Up = 2, Wheel = 3, HWheel = 4, KeyDown = 5, KeyUp = 6, Turn = 7;
         public int Type;
+        /// <summary>Misto na obrazovce, u Turn posun mysi.</summary>
         public int X, Y;
         public int Button;
         public int Data;
         public int Vk, Scan;
         public bool Ext;
+        /// <summary>Caps Lock a rozlozeni klavesnice v okne, kam se psalo.</summary>
+        public bool Caps;
+        public IntPtr Layout;
+        /// <summary>Kolikrat Windows stisk samy zopakovaly (doplni Recorder).</summary>
+        public int Repeats;
         public double Time;
     }
 
     /// <summary>
     /// Globalni nizkourovnove hooky mysi a klavesnice. Bezi na vlastnim vlakne s message loopem,
-    /// aby je nezdrzovalo UI. Obsluhuje zkratky F9 / F10 / Esc, nahravani a "zamereni" pozice.
+    /// aby je nezdrzovalo UI. Obsluhuje zkratky, nahravani a vyber mista nebo oblasti na obrazovce.
     /// </summary>
     public sealed class InputHooks : IDisposable
     {
-        private const int VK_ESCAPE = 0x1B, VK_F9 = 0x78, VK_F10 = 0x79;
+        private const int VK_ESCAPE = 0x1B;
+        private enum Capture { None, Point, Region }
 
         private readonly Dispatcher _ui;
         private readonly uint _pid;
@@ -41,23 +46,31 @@ namespace Makra
         private readonly object _lock = new object();
         private List<RawEvent> _events = new List<RawEvent>();
         private Stopwatch _sw = new Stopwatch();
+        private readonly HashSet<int> _recordedKeys = new HashSet<int>();
         private int _actionCount;
         private readonly bool[] _skipUp = new bool[5];
 
         private volatile bool _recording;
         private volatile bool _recordMoves = true;
-        private volatile bool _capturing;
-        private bool _swallowLUp, _swallowRUp;
-        private bool _f9Down, _f10Down, _escDown;
+        /// <summary>Drzi se prave tlacitko, kterym hry otaceji kameru.</summary>
+        private volatile bool _rightHeld;
+        private RawMouse _rawMouse;
+        private volatile Capture _capture;
+        private bool _dragging;
+        private Native.POINT _dragStart;
+        private int _regionPosted;
+        private Native.POINT _dragLast;
+        private bool _swallowLUp, _swallowRUp, _swallowEscUp;
+        private readonly HashSet<int> _heldModifiers = new HashSet<int>();
 
-        /// <summary>Pri prehravani Esc zastavuje.</summary>
-        public volatile bool Playing;
+        /// <summary>Rozhodovani, co je zkratka.</summary>
+        public readonly HotkeyEngine Engine = new HotkeyEngine();
 
-        /// <summary>Kdyz je false (napr. otevreny dialog), F9/F10 se propousti dal.</summary>
-        public volatile bool HotkeysEnabled = true;
-
-        public event Action<Hotkey> HotkeyPressed;
+        public event Action<HotkeyBinding> HotkeyPressed;
         public event Action<int, int> PointCaptured;
+        /// <summary>(x, y, sirka, vyska) behem tazeni.</summary>
+        public event Action<int, int, int, int> RegionChanged;
+        public event Action<int, int, int, int> RegionCaptured;
         public event Action CaptureCancelled;
 
         public InputHooks(Dispatcher ui)
@@ -90,17 +103,20 @@ namespace Makra
             _mouseHook = Native.SetWindowsHookEx(Native.WH_MOUSE_LL, _mouseProc, hMod, 0);
             if (_kbHook == IntPtr.Zero || _mouseHook == IntPtr.Zero)
                 App.Log("SetWindowsHookEx selhal: " + Marshal.GetLastWin32Error());
+            _rawMouse = new RawMouse();
             _ready.Set();
 
             Native.MSG msg;
             while (Native.GetMessage(out msg, IntPtr.Zero, 0, 0) > 0)
             {
+                if (msg.message == Native.WM_INPUT) RecordTurn(msg.lParam);
                 Native.TranslateMessage(ref msg);
                 Native.DispatchMessage(ref msg);
             }
 
             if (_kbHook != IntPtr.Zero) Native.UnhookWindowsHookEx(_kbHook);
             if (_mouseHook != IntPtr.Zero) Native.UnhookWindowsHookEx(_mouseHook);
+            _rawMouse.Dispose();
         }
 
         public void Dispose()
@@ -122,16 +138,22 @@ namespace Makra
                 for (int i = 0; i < _skipUp.Length; i++) _skipUp[i] = false;
                 _sw = Stopwatch.StartNew();
                 _recordMoves = recordMoves;
+                _recordedKeys.Clear();
+                _rightHeld = false;
                 Interlocked.Exchange(ref _actionCount, 0);
                 _recording = true;
+                Engine.Recording = true;
             }
+            if (_rawMouse != null) _rawMouse.Enable(true);
         }
 
         public List<RawEvent> StopRecording()
         {
+            if (_rawMouse != null) _rawMouse.Enable(false);
             lock (_lock)
             {
                 _recording = false;
+                Engine.Recording = false;
                 var copy = _events;
                 _events = new List<RawEvent>();
                 return copy;
@@ -145,16 +167,24 @@ namespace Makra
                 if (!_recording) return;
                 e.Time = _sw.Elapsed.TotalMilliseconds;
                 _events.Add(e);
+                // drzena klavesa se pocita jednou
+                if (e.Type == RawEvent.KeyUp) { _recordedKeys.Remove(e.Vk); return; }
+                if (e.Type == RawEvent.KeyDown && !_recordedKeys.Add(e.Vk)) return;
             }
-            if (e.Type != RawEvent.Move && e.Type != RawEvent.Up && e.Type != RawEvent.KeyUp)
-                Interlocked.Increment(ref _actionCount);
+            if (e.Type != RawEvent.Move && e.Type != RawEvent.Turn && e.Type != RawEvent.Up) Interlocked.Increment(ref _actionCount);
         }
 
         // ------------------------------------------------------------------ zamereni pozice
 
-        public void StartCapture() { _capturing = true; }
+        public void StartCapture() { _capture = Capture.Point; }
 
-        public void CancelCapture() { _capturing = false; }
+        public void StartRegionCapture()
+        {
+            _dragging = false;
+            _capture = Capture.Region;
+        }
+
+        public void CancelCapture() { _capture = Capture.None; }
 
         // ------------------------------------------------------------------ hook callbacky
 
@@ -163,9 +193,47 @@ namespace Makra
             _ui.BeginInvoke(a);
         }
 
-        private void RaiseHotkey(Hotkey k)
+        private void RaiseHotkey(HotkeyBinding b)
         {
-            Post(() => { var h = HotkeyPressed; if (h != null) h(k); });
+            Post(() =>
+            {
+                // samotne pusteni Altu nebo Win by otevrelo nabidku; neskodna klavesa tomu zabrani
+                if ((b.Key.Modifiers & (Mods.Alt | Mods.Win)) != 0)
+                {
+                    var input = new SystemInput();
+                    input.Key(0xE8, 0, false, true);
+                    input.Key(0xE8, 0, false, false);
+                }
+                var h = HotkeyPressed;
+                if (h != null) h(b);
+            });
+        }
+
+        private void RaiseCancelled()
+        {
+            Post(() => { var h = CaptureCancelled; if (h != null) h(); });
+        }
+
+        private static Mods ModOf(int vk)
+        {
+            switch (vk)
+            {
+                case 0xA0: case 0xA1: return Mods.Shift;
+                case 0xA2: case 0xA3: return Mods.Ctrl;
+                case 0xA4: case 0xA5: return Mods.Alt;
+                case 0x5B: case 0x5C: return Mods.Win;
+                default: return Mods.None;
+            }
+        }
+
+        /// <summary>Co drzi uzivatel – ne to, co prave drzi prehravane makro.</summary>
+        private Mods HeldByUser()
+        {
+            var m = Mods.None;
+            // uvolneni behem Ctrl+Alt+Del nebo UAC hook nevidi, proto kontrola skutecneho stavu
+            _heldModifiers.RemoveWhere(vk => Native.GetAsyncKeyState(vk) >= 0);
+            foreach (int vk in _heldModifiers) m |= ModOf(vk);
+            return m;
         }
 
         private IntPtr KeyboardProc(int nCode, IntPtr wParam, IntPtr lParam)
@@ -175,94 +243,139 @@ namespace Makra
                 var k = (Native.KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(Native.KBDLLHOOKSTRUCT));
                 int msg = wParam.ToInt32();
                 bool down = msg == Native.WM_KEYDOWN || msg == Native.WM_SYSKEYDOWN;
-                bool injected = (k.flags & Native.LLKHF_INJECTED) != 0;
-                int vk = (int)k.vkCode;
-
-                if (!injected)
-                {
-                    // Esc ruší zaměřování
-                    if (_capturing && vk == VK_ESCAPE)
-                    {
-                        if (down)
-                        {
-                            _capturing = false;
-                            Post(() => { var h = CaptureCancelled; if (h != null) h(); });
-                        }
-                        _escDown = down;
-                        return (IntPtr)1;
-                    }
-
-                    if (vk == VK_F9 && (HotkeysEnabled || _f9Down))
-                    {
-                        if (down && !_f9Down && HotkeysEnabled) RaiseHotkey(Hotkey.Record);
-                        _f9Down = down;
-                        return (IntPtr)1;
-                    }
-                    if (vk == VK_F10 && (HotkeysEnabled || _f10Down))
-                    {
-                        if (down && !_f10Down && HotkeysEnabled) RaiseHotkey(Hotkey.Play);
-                        _f10Down = down;
-                        return (IntPtr)1;
-                    }
-                    if (vk == VK_ESCAPE && (Playing || _escDown))
-                    {
-                        if (down && !_escDown && Playing) RaiseHotkey(Hotkey.Stop);
-                        _escDown = down;
-                        return (IntPtr)1;
-                    }
-
-                    // 0x200 = falesny LCtrl, ktery Windows posila s AltGr
-                    if (_recording && (k.scanCode & 0x200) == 0)
-                    {
-                        var e = new RawEvent();
-                        e.Type = down ? RawEvent.KeyDown : RawEvent.KeyUp;
-                        e.Vk = vk;
-                        e.Scan = (int)(k.scanCode & 0xFF);
-                        e.Ext = (k.flags & Native.LLKHF_EXTENDED) != 0;
-                        Add(e);
-                    }
-                }
+                if ((k.flags & Native.LLKHF_INJECTED) == 0 && HandleKey(k, down)) return (IntPtr)1;
             }
             return Native.CallNextHookEx(_kbHook, nCode, wParam, lParam);
         }
 
+        /// <summary>true = klavesu uz nikomu neposilat.</summary>
+        private bool HandleKey(Native.KBDLLHOOKSTRUCT k, bool down)
+        {
+            int vk = (int)k.vkCode;
+
+            if (vk == VK_ESCAPE)
+            {
+                if (down && _capture != Capture.None)
+                {
+                    _capture = Capture.None;
+                    _swallowEscUp = true;
+                    RaiseCancelled();
+                    return true;
+                }
+                if (_swallowEscUp)
+                {
+                    if (!down) _swallowEscUp = false;
+                    return true;
+                }
+            }
+
+            HotkeyBinding fired;
+            bool swallow = Engine.OnKey(vk, down, HeldByUser(), out fired);
+            if (fired != null) RaiseHotkey(fired);
+            if (swallow) return true;
+
+            if (ModOf(vk) != Mods.None)
+            {
+                if (down) _heldModifiers.Add(vk); else _heldModifiers.Remove(vk);
+            }
+
+            // 0x200 = falesny LCtrl, ktery Windows posila s AltGr
+            if (_recording && (k.scanCode & 0x200) == 0)
+            {
+                Add(new RawEvent
+                {
+                    Type = down ? RawEvent.KeyDown : RawEvent.KeyUp,
+                    Vk = vk,
+                    Scan = (int)(k.scanCode & 0xFF),
+                    Ext = (k.flags & Native.LLKHF_EXTENDED) != 0,
+                    Caps = (Native.GetKeyState(0x14) & 1) != 0,
+                    Layout = ForegroundLayout()
+                });
+            }
+            return false;
+        }
+
+        private static IntPtr ForegroundLayout()
+        {
+            uint pid;
+            IntPtr h = Native.GetForegroundWindow();
+            IntPtr layout = h == IntPtr.Zero ? IntPtr.Zero : Native.GetKeyboardLayout(Native.GetWindowThreadProcessId(h, out pid));
+            return layout != IntPtr.Zero ? layout : Native.GetKeyboardLayout(0);
+        }
+
         private IntPtr MouseProc(int nCode, IntPtr wParam, IntPtr lParam)
         {
-            if (nCode >= 0)
+            if (nCode >= 0 && (_capture != Capture.None || _swallowLUp || _swallowRUp || _recording))
             {
                 int msg = wParam.ToInt32();
-                if (_capturing || _swallowLUp || _swallowRUp || _recording)
+                var m = (Native.MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(Native.MSLLHOOKSTRUCT));
+                if ((m.flags & Native.LLMHF_INJECTED) == 0)
                 {
-                    var m = (Native.MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(Native.MSLLHOOKSTRUCT));
-                    bool injected = (m.flags & Native.LLMHF_INJECTED) != 0;
-                    if (!injected)
-                    {
-                        if (_capturing)
-                        {
-                            if (msg == Native.WM_LBUTTONDOWN)
-                            {
-                                _capturing = false;
-                                _swallowLUp = true;
-                                int x = m.pt.X, y = m.pt.Y;
-                                Post(() => { var h = PointCaptured; if (h != null) h(x, y); });
-                                return (IntPtr)1;
-                            }
-                            if (msg == Native.WM_RBUTTONDOWN)
-                            {
-                                _capturing = false;
-                                _swallowRUp = true;
-                                Post(() => { var h = CaptureCancelled; if (h != null) h(); });
-                                return (IntPtr)1;
-                            }
-                        }
-                        if (_swallowLUp && msg == Native.WM_LBUTTONUP) { _swallowLUp = false; return (IntPtr)1; }
-                        if (_swallowRUp && msg == Native.WM_RBUTTONUP) { _swallowRUp = false; return (IntPtr)1; }
-
-                        if (_recording) RecordMouse(msg, m);
-                    }
+                    if (_capture != Capture.None && CaptureMouse(msg, m.pt)) return (IntPtr)1;
+                    if (_swallowLUp && msg == Native.WM_LBUTTONUP) { _swallowLUp = false; return (IntPtr)1; }
+                    if (_swallowRUp && msg == Native.WM_RBUTTONUP) { _swallowRUp = false; return (IntPtr)1; }
+                    if (_recording) RecordMouse(msg, m);
                 }
             }
             return Native.CallNextHookEx(_mouseHook, nCode, wParam, lParam);
+        }
+
+        private bool CaptureMouse(int msg, Native.POINT pt)
+        {
+            if (msg == Native.WM_RBUTTONDOWN)
+            {
+                _capture = Capture.None;
+                _swallowRUp = true;
+                if (_dragging) { _dragging = false; _swallowLUp = true; }
+                RaiseCancelled();
+                return true;
+            }
+            if (_capture == Capture.Point)
+            {
+                if (msg != Native.WM_LBUTTONDOWN) return false;
+                _capture = Capture.None;
+                _swallowLUp = true;
+                Post(() => { var h = PointCaptured; if (h != null) h(pt.X, pt.Y); });
+                return true;
+            }
+
+            switch (msg)
+            {
+                case Native.WM_LBUTTONDOWN:
+                    _dragging = true;
+                    _dragStart = _dragLast = pt;
+                    PostRegion();
+                    return true;
+                case Native.WM_MOUSEMOVE:
+                    if (_dragging) { _dragLast = pt; PostRegion(); }
+                    return false;
+                case Native.WM_LBUTTONUP:
+                    if (!_dragging) return false;
+                    _dragging = false;
+                    _capture = Capture.None;
+                    _dragLast = pt;
+                    Post(() => RaiseRegion(RegionCaptured));
+                    return true;
+            }
+            return false;
+        }
+
+        /// <summary>Rychla mys posila az tisic pohybu za sekundu, do UI staci vzdy jen posledni.</summary>
+        private void PostRegion()
+        {
+            if (Interlocked.Exchange(ref _regionPosted, 1) == 1) return;
+            Post(() =>
+            {
+                Interlocked.Exchange(ref _regionPosted, 0);
+                RaiseRegion(RegionChanged);
+            });
+        }
+
+        private void RaiseRegion(Action<int, int, int, int> h)
+        {
+            var a = _dragStart;
+            var b = _dragLast;
+            if (h != null) h(Math.Min(a.X, b.X), Math.Min(a.Y, b.Y), Math.Abs(a.X - b.X) + 1, Math.Abs(a.Y - b.Y) + 1);
         }
 
         private void RecordMouse(int msg, Native.MSLLHOOKSTRUCT m)
@@ -309,7 +422,21 @@ namespace Makra
             {
                 if (IsOwnWindow(m.pt)) return;
             }
+            if (e.Button == 1) _rightHeld = e.Type == RawEvent.Down;
             Add(e);
+        }
+
+        /// <summary>
+        /// Posun mysi pri drzenem pravem tlacitku. Jestli hra opravdu drzela kurzor na miste,
+        /// nebo slo o obycejne tazeni, rozhodne az Recorder.
+        /// </summary>
+        private void RecordTurn(IntPtr lParam)
+        {
+            if (!_recording || !_rightHeld) return;
+            int dx, dy;
+            bool injected;
+            if (RawMouse.TryRead(lParam, out dx, out dy, out injected) && !injected)
+                Add(new RawEvent { Type = RawEvent.Turn, X = dx, Y = dy });
         }
 
         private bool IsOwnWindow(Native.POINT pt)

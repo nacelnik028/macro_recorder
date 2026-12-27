@@ -18,7 +18,15 @@ namespace Makra
         KeyDown = 6,
         KeyUp = 7,
         Text = 8,
-        Wait = 9
+        Wait = 9,
+        WaitColor = 10,
+        /// <summary>Otoceni kamery ve hre: Points jsou posuny mysi, ne mista na obrazovce.</summary>
+        Turn = 11,
+        WaitNumber = 12,
+        WaitImage = 13,
+        /// <summary>Pojmenovane misto v makru, na ktere jde skocit. Jmeno je v Text.</summary>
+        Label = 14,
+        Jump = 15
     }
 
     [Flags]
@@ -51,6 +59,8 @@ namespace Makra
         [DataMember(Name = "k")] public ActionKind Kind;
         /// <summary>Pauza pred krokem v ms.</summary>
         [DataMember(Name = "d", EmitDefaultValue = false)] public int Delay;
+        /// <summary>K pauze se pokazde prida nahodna cast od 0 do teto hodnoty (ms).</summary>
+        [DataMember(Name = "dr", EmitDefaultValue = false)] public int DelayRandom;
         [DataMember(Name = "x", EmitDefaultValue = false)] public int X;
         [DataMember(Name = "y", EmitDefaultValue = false)] public int Y;
         /// <summary>0 leve, 1 prave, 2 prostredni, 3 zpet (X1), 4 vpred (X2).</summary>
@@ -66,6 +76,47 @@ namespace Makra
         [DataMember(Name = "ex", EmitDefaultValue = false)] public bool Ext;
         [DataMember(Name = "m", EmitDefaultValue = false)] public Mods Modifiers;
         [DataMember(Name = "t", EmitDefaultValue = false)] public string Text;
+        /// <summary>Kolikrat Windows behem drzeni klavesu samy zopakovaly.</summary>
+        [DataMember(Name = "rc", EmitDefaultValue = false)] public int Repeats;
+        /// <summary>Tempo psani textu v ms na znak, 0 = vychozi.</summary>
+        [DataMember(Name = "cd", EmitDefaultValue = false)] public int CharDelay;
+
+        // ---- cekani na barvu ----
+        /// <summary>Velikost hlidane oblasti od X, Y. 0 = jediny bod.</summary>
+        [DataMember(Name = "rw", EmitDefaultValue = false)] public int AreaWidth;
+        [DataMember(Name = "rh", EmitDefaultValue = false)] public int AreaHeight;
+        /// <summary>Barva 0xRRGGBB.</summary>
+        [DataMember(Name = "c", EmitDefaultValue = false)] public int Color;
+        /// <summary>Nejvetsi povoleny rozdil v kazde slozce barvy (0-255).</summary>
+        [DataMember(Name = "tol", EmitDefaultValue = false)] public int Tolerance;
+        /// <summary>true = ceka, az barva zmizi.</summary>
+        [DataMember(Name = "wg", EmitDefaultValue = false)] public bool UntilGone;
+        /// <summary>Nejdelsi cekani v ms, 0 = bez omezeni.</summary>
+        [DataMember(Name = "to", EmitDefaultValue = false)] public int Timeout;
+        /// <summary>Po vyprseni casu true = zastavit makro, false = pokracovat dal. Skok v Else ma prednost.</summary>
+        [DataMember(Name = "st", EmitDefaultValue = false)] public bool StopOnTimeout;
+
+        // ---- cekani na cislo a obrazek ----
+        /// <summary>Hledane cislo.</summary>
+        [DataMember(Name = "v", EmitDefaultValue = false)] public int Value;
+        /// <summary>true = ceka na cislo nejvyse Value, false = aspon Value.</summary>
+        [DataMember(Name = "bl", EmitDefaultValue = false)] public bool Below;
+        /// <summary>Predloha obrazku (PNG v base64, viz ImagePattern).</summary>
+        [DataMember(Name = "im", EmitDefaultValue = false)] public string Image;
+        /// <summary>Nejmensi shoda s predlohou v procentech.</summary>
+        [DataMember(Name = "mt", EmitDefaultValue = false)] public int Match;
+
+        // ---- pravidla a skoky ----
+        /// <summary>Neceka: od tohoto kroku se podminka hlida na pozadi, a kdyz nastane, makro skoci na Then.</summary>
+        [DataMember(Name = "wt", EmitDefaultValue = false)] public bool Watch;
+        /// <summary>Znacka, na kterou se skoci po splneni. null = pokracuje dalsim krokem.</summary>
+        [DataMember(Name = "th", EmitDefaultValue = false)] public string Then;
+        /// <summary>Znacka, na kterou se skoci, kdyz cas vyprsi.</summary>
+        [DataMember(Name = "el", EmitDefaultValue = false)] public string Else;
+        /// <summary>Kolikrat nejvys se smi skocit v jednom pruchodu, 0 = bez omezeni.</summary>
+        [DataMember(Name = "li", EmitDefaultValue = false)] public int Limit;
+        /// <summary>Poznamka uzivatele, k cemu krok je.</summary>
+        [DataMember(Name = "n", EmitDefaultValue = false)] public string Note;
 
         // ---- jen pro zobrazeni ----
         private int _number;
@@ -99,9 +150,17 @@ namespace Makra
             get
             {
                 return Kind == ActionKind.Click || Kind == ActionKind.MouseDown ||
-                       Kind == ActionKind.MouseUp || Kind == ActionKind.Wheel;
+                       Kind == ActionKind.MouseUp || Kind == ActionKind.Wheel || IsCondition;
             }
         }
+
+        /// <summary>Krok, ktery se diva na obrazovku.</summary>
+        public bool IsCondition
+        {
+            get { return Kind == ActionKind.WaitColor || Kind == ActionKind.WaitNumber || Kind == ActionKind.WaitImage; }
+        }
+
+        public bool IsLabel { get { return Kind == ActionKind.Label; } }
 
         public bool IsKey
         {
@@ -124,6 +183,12 @@ namespace Makra
                     case ActionKind.KeyUp: return "";
                     case ActionKind.Text: return "";
                     case ActionKind.Wait: return "";
+                    case ActionKind.WaitColor: return "\uE790";
+                    case ActionKind.Turn: return "\uE7AD";
+                    case ActionKind.WaitNumber: return "\uE8EF";
+                    case ActionKind.WaitImage: return "\uEB9F";
+                    case ActionKind.Label: return "\uE8EC";
+                    case ActionKind.Jump: return "\uE72A";
                 }
                 return "";
             }
@@ -156,12 +221,30 @@ namespace Makra
                     case ActionKind.KeyUp: return "Pustit klávesu";
                     case ActionKind.Text: return "Napsat text";
                     case ActionKind.Wait: return "Pauza";
+                    case ActionKind.WaitColor:
+                        return Watch ? "Hlídat barvu" : UntilGone ? "Čekat, až barva zmizí" : "Čekat na barvu";
+                    case ActionKind.WaitNumber: return Watch ? "Hlídat číslo" : "Čekat na číslo";
+                    case ActionKind.WaitImage:
+                        return Watch ? "Hlídat obrázek" : UntilGone ? "Čekat, až obrázek zmizí" : "Čekat na obrázek";
+                    case ActionKind.Label: return "Značka";
+                    case ActionKind.Jump: return "Skočit na značku";
+                    case ActionKind.Turn: return "Otočení kamery";
                 }
                 return "?";
             }
         }
 
         public string Detail
+        {
+            get
+            {
+                string text = OwnDetail;
+                if (string.IsNullOrEmpty(Note)) return text;
+                return text.Length > 0 ? Note + "   ·   " + text : Note;
+            }
+        }
+
+        private string OwnDetail
         {
             get
             {
@@ -175,10 +258,12 @@ namespace Makra
                             return "→ " + last.X + ", " + last.Y + "   ·   " + n + " " +
                                    Fmt.Plural(n, "bod", "body", "bodů") + ", " + Fmt.Ms(MoveDuration);
                         }
+                    case ActionKind.Turn:
+                        return TurnText + "   ·   " + Fmt.Ms(MoveDuration);
                     case ActionKind.Click:
                     case ActionKind.MouseDown:
                     case ActionKind.MouseUp:
-                        return X + ", " + Y;
+                        return X + ", " + Y + HoldText;
                     case ActionKind.Wheel:
                         {
                             int steps = Math.Max(1, Math.Abs(Delta) / 120);
@@ -187,7 +272,7 @@ namespace Makra
                     case ActionKind.KeyPress:
                     case ActionKind.KeyDown:
                     case ActionKind.KeyUp:
-                        return KeyNames.Combo(Modifiers, Vk, Scan, Ext);
+                        return KeyNames.Combo(Modifiers, Vk, Scan, Ext) + HoldText;
                     case ActionKind.Text:
                         {
                             string t = (Text ?? "").Replace("\r", "").Replace("\n", " ⏎ ");
@@ -196,14 +281,89 @@ namespace Makra
                         }
                     case ActionKind.Wait:
                         return Fmt.Ms(Delay);
+                    case ActionKind.WaitColor:
+                        return ColorText + "   ·   " + OutcomeText + "   ·   " + PlaceText;
+                    case ActionKind.WaitNumber:
+                        return NumberText + "   ·   " + OutcomeText + "   ·   " + PlaceText;
+                    case ActionKind.WaitImage:
+                        return "shoda aspoň " + Match + " %   ·   " + OutcomeText + "   ·   " + PlaceText;
+                    case ActionKind.Label:
+                        return Text ?? "";
+                    case ActionKind.Jump:
+                        return Quoted(Then) + (Limit > 0 ? "   ·   nejvýš " + Limit + "×" : "");
                 }
                 return "";
             }
         }
 
+        private string PlaceText { get { return X + ", " + Y + (IsArea ? "  (" + AreaWidth + " × " + AreaHeight + ")" : ""); } }
+
+        /// <summary>Podminka pro cislo, treba "aspoň 1500".</summary>
+        public string NumberText { get { return (Below ? "nejvýš " : "aspoň ") + Value; } }
+
+        private static string Quoted(string label) { return "„" + (label ?? "").Trim() + "“"; }
+
+        /// <summary>Jak dlouho se ceka a kam se jde pak.</summary>
+        private string OutcomeText
+        {
+            get
+            {
+                if (Watch) return "pak skočit na " + Quoted(Then);
+                string s = Timeout > 0 ? "nejdéle " + Fmt.Ms(Timeout) : "bez omezení";
+                if (!string.IsNullOrEmpty(Then)) s += ", pak " + Quoted(Then);
+                if (Timeout > 0 && !string.IsNullOrEmpty(Else)) s += ", jinak " + Quoted(Else);
+                return s;
+            }
+        }
+
+        /// <summary>Celkovy posun mysi, treba "vlevo 40, dolu 500".</summary>
+        private string TurnText
+        {
+            get
+            {
+                long x = 0, y = 0;
+                if (Points != null) foreach (var p in Points) { x += p.X; y += p.Y; }
+                var parts = new List<string>();
+                if (x != 0) parts.Add((x < 0 ? "vlevo " : "vpravo ") + Math.Abs(x));
+                if (y != 0) parts.Add((y < 0 ? "nahoru " : "dolů ") + Math.Abs(y));
+                return parts.Count > 0 ? string.Join(", ", parts) : "tam a zpět";
+            }
+        }
+
+        /// <summary>Delsi drzeni stoji za zminku, bezny stisk ne.</summary>
+        private string HoldText
+        {
+            get
+            {
+                bool holds = Kind == ActionKind.Click || Kind == ActionKind.KeyPress;
+                return holds && (Hold >= 500 || Repeats > 0) ? "   ·   držet " + Fmt.Ms(Hold) : "";
+            }
+        }
+
+        public bool IsArea { get { return AreaWidth > 1 || AreaHeight > 1; } }
+
+        public string ColorText { get { return "#" + (Color & 0xFFFFFF).ToString("X6"); } }
+
+        /// <summary>Vzorek barvy do seznamu kroku, u ostatnich kroku null.</summary>
+        public System.Windows.Media.Brush Swatch
+        {
+            get
+            {
+                if (Kind != ActionKind.WaitColor) return null;
+                var b = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(
+                    (byte)(Color >> 16), (byte)(Color >> 8), (byte)Color));
+                b.Freeze();
+                return b;
+            }
+        }
+
         public string DelayText
         {
-            get { return Delay > 0 ? Fmt.Ms(Delay) : "–"; }
+            get
+            {
+                if (DelayRandom == 0) return Delay > 0 ? Fmt.Ms(Delay) : "–";
+                return (Delay > 0 ? Fmt.Ms(Delay) + " + " : "") + "až " + Fmt.Ms(DelayRandom);
+            }
         }
 
         public int MoveDuration
@@ -216,18 +376,22 @@ namespace Makra
             }
         }
 
-        /// <summary>Delka kroku vcetne pauzy pred nim (pri rychlosti 1x).</summary>
-        public int TotalMs
+        /// <summary>Skutecne tempo psani v ms na znak.</summary>
+        public int EffectiveCharDelay { get { return CharDelay > 0 ? CharDelay : TextCharDelay; } }
+
+        /// <summary>Delka kroku vcetne pauzy pred nim (pri rychlosti 1x). Cekani na barvu se nepocita.</summary>
+        public long TotalMs
         {
             get
             {
-                int t = Delay;
+                long t = Delay + DelayRandom / 2;
                 switch (Kind)
                 {
-                    case ActionKind.Move: t += MoveDuration; break;
+                    case ActionKind.Move:
+                    case ActionKind.Turn: t += MoveDuration; break;
                     case ActionKind.Click:
                     case ActionKind.KeyPress: t += Hold; break;
-                    case ActionKind.Text: t += (Text ?? "").Length * TextCharDelay; break;
+                    case ActionKind.Text: t += (long)(Text ?? "").Length * EffectiveCharDelay; break;
                 }
                 return t;
             }
@@ -245,21 +409,56 @@ namespace Makra
             }
             return c;
         }
+
+        /// <summary>Opravi hodnoty z rucne upraveneho nebo ciziho souboru. false = krok nejde pouzit.</summary>
+        public bool Normalize()
+        {
+            if (!Enum.IsDefined(typeof(ActionKind), Kind)) return false;
+            Delay = Math.Max(0, Delay);
+            DelayRandom = Math.Max(0, Math.Min(3600000, DelayRandom));
+            Hold = Math.Max(0, Hold);
+            if (Button < 0 || Button > 4) Button = 0;
+            Repeats = Math.Max(0, Math.Min(100000, Repeats));
+            CharDelay = Math.Max(0, Math.Min(10000, CharDelay));
+            AreaWidth = Math.Max(0, Math.Min(100000, AreaWidth));
+            AreaHeight = Math.Max(0, Math.Min(100000, AreaHeight));
+            Tolerance = Math.Max(0, Math.Min(255, Tolerance));
+            Timeout = Math.Max(0, Timeout);
+            Limit = Math.Max(0, Limit);
+            Match = Math.Max(0, Math.Min(100, Match));
+            if (string.IsNullOrWhiteSpace(Then)) Then = null;
+            if (string.IsNullOrWhiteSpace(Else)) Else = null;
+            if (Points != null)
+            {
+                Points.RemoveAll(p => p == null);
+                foreach (var p in Points) p.T = Math.Max(0, p.T);
+            }
+            return true;
+        }
     }
 
     [DataContract]
     public class Macro : INotifyPropertyChanged
     {
+        public const int MaxRepeat = 999999;
+
         [DataMember(Name = "id")] public string Id;
         [DataMember(Name = "name")] private string _name;
         [DataMember(Name = "created")] public DateTime Created;
         /// <summary>Pocet opakovani, 0 = porad dokola.</summary>
         [DataMember(Name = "repeat")] public int Repeat;
         [DataMember(Name = "speed")] public double Speed;
+        /// <summary>Pauza mezi opakovanimi v ms.</summary>
+        [DataMember(Name = "rp", EmitDefaultValue = false)] public int RepeatPause;
+        /// <summary>Vlastni klavesa, ktera makro prehraje odkudkoli.</summary>
+        [DataMember(Name = "hk", EmitDefaultValue = false)] public HotkeyDef Hotkey;
+        /// <summary>Program (nazev procesu bez .exe), do ktereho makro patri. Kdyz je vepredu jine okno, prehravani pocka. null = hraje kdekoli.</summary>
+        [DataMember(Name = "win", EmitDefaultValue = false)] public string OnlyIn;
         [DataMember(Name = "actions")] public List<MacroAction> Actions;
 
         public Macro()
         {
+            Repeat = 1;
             Init();
         }
 
@@ -268,9 +467,14 @@ namespace Makra
             if (string.IsNullOrEmpty(Id)) Id = Guid.NewGuid().ToString("N");
             if (Created == default(DateTime)) Created = DateTime.Now;
             if (Repeat < 0) Repeat = 1;
-            if (Speed <= 0) Speed = 1.0;
+            Repeat = Math.Min(Repeat, MaxRepeat);
+            RepeatPause = Math.Max(0, RepeatPause);
+            if (!(Speed > 0) || Speed > 100) Speed = 1.0;
             if (Actions == null) Actions = new List<MacroAction>();
-            if (_name == null) _name = "Makro";
+            Actions.RemoveAll(a => a == null || !a.Normalize());
+            if (string.IsNullOrWhiteSpace(_name)) _name = "Makro";
+            if (Hotkey != null && Hotkey.Vk <= 0) Hotkey = null;
+            if (string.IsNullOrWhiteSpace(OnlyIn)) OnlyIn = null;
         }
 
         [OnDeserialized]
@@ -286,15 +490,33 @@ namespace Makra
             set { if (_name != value) { _name = value; OnChanged("Name"); } }
         }
 
-        public int TotalMs
+        /// <summary>Jeden pruchod pri rychlosti 1x.</summary>
+        public long TotalMs
         {
             get
             {
-                int t = 0;
+                long t = 0;
                 foreach (var a in Actions) t += a.TotalMs;
                 return t;
             }
         }
+
+        /// <summary>Jeden pruchod pri nastavene rychlosti.</summary>
+        public long PassMs { get { return (long)(TotalMs / Speed); } }
+
+        /// <summary>Cele prehravani vcetne pauz mezi opakovanimi (jen pro konecny pocet opakovani).</summary>
+        public long PlaybackMs
+        {
+            get { return PassMs * Math.Max(1, Repeat) + (long)RepeatPause * Math.Max(0, Repeat - 1); }
+        }
+
+        /// <summary>Ma kroky, ktere cekaji na obrazovku, takze delku prehravani nejde spocitat.</summary>
+        public bool WaitsForScreen { get { return Actions.Exists(a => a.IsCondition && !a.Watch); } }
+
+        public bool HasJumps { get { return Actions.Exists(a => a.Then != null || a.Else != null); } }
+
+        /// <summary>Popisek vlastni klavesy do seznamu maker.</summary>
+        public string HotkeyText { get { return Hotkey == null ? "" : Hotkey.ToString(); } }
 
         public string Summary
         {
@@ -321,6 +543,8 @@ namespace Makra
             m.Name = newName;
             m.Repeat = Repeat;
             m.Speed = Speed;
+            m.RepeatPause = RepeatPause;
+            m.OnlyIn = OnlyIn;
             foreach (var a in Actions) m.Actions.Add(a.Clone());
             return m;
         }
@@ -329,27 +553,79 @@ namespace Makra
     [DataContract]
     public class AppSettings
     {
-        [DataMember(Name = "hideWindow")] public bool HideWindow = true;
-        [DataMember(Name = "recordMoves")] public bool RecordMoves = true;
+        [DataMember(Name = "hideWindow")] public bool HideWindow;
+        [DataMember(Name = "recordMoves")] public bool RecordMoves;
+        /// <summary>Spojovat psani do kroku "Napsat text".</summary>
+        [DataMember(Name = "mergeTyping")] public bool MergeTyping;
+        [DataMember(Name = "hotkeysEnabled")] public bool HotkeysEnabled;
+        [DataMember(Name = "closeToTray")] public bool CloseToTray;
+        [DataMember(Name = "trayHintShown")] public bool TrayHintShown;
+        [DataMember(Name = "recordKey")] public HotkeyDef RecordKey;
+        [DataMember(Name = "playKey")] public HotkeyDef PlayKey;
+        [DataMember(Name = "stopKey")] public HotkeyDef StopKey;
         [DataMember(Name = "hasPos")] public bool HasPosition;
         [DataMember(Name = "left")] public double Left;
         [DataMember(Name = "top")] public double Top;
-        [DataMember(Name = "width")] public double Width = 1040;
-        [DataMember(Name = "height")] public double Height = 680;
+        [DataMember(Name = "width")] public double Width;
+        [DataMember(Name = "height")] public double Height;
         [DataMember(Name = "maximized")] public bool Maximized;
+
+        public static HotkeyDef DefaultRecordKey { get { return new HotkeyDef(0x78, Mods.None); } }
+        public static HotkeyDef DefaultPlayKey { get { return new HotkeyDef(0x79, Mods.None); } }
+        public static HotkeyDef DefaultStopKey { get { return new HotkeyDef(0x1B, Mods.None); } }
+
+        public AppSettings() { SetDefaults(); }
+
+        /// <summary>Serializer konstruktor nevola – bez tohohle by chybejici volby byly vypnute.</summary>
+        [OnDeserializing]
+        private void OnDeserializing(StreamingContext ctx) { SetDefaults(); }
+
+        [OnDeserialized]
+        private void OnDeserialized(StreamingContext ctx)
+        {
+            if (RecordKey == null || RecordKey.Vk <= 0) RecordKey = DefaultRecordKey;
+            if (PlayKey == null || PlayKey.Vk <= 0) PlayKey = DefaultPlayKey;
+            if (StopKey == null || StopKey.Vk <= 0) StopKey = DefaultStopKey;
+        }
+
+        private void SetDefaults()
+        {
+            HideWindow = true;
+            RecordMoves = true;
+            MergeTyping = true;
+            HotkeysEnabled = true;
+            RecordKey = DefaultRecordKey;
+            PlayKey = DefaultPlayKey;
+            StopKey = DefaultStopKey;
+            Width = 1040;
+            Height = 700;
+        }
+    }
+
+    public static class Search
+    {
+        /// <summary>Hledani bez ohledu na velikost pismen a hacky/carky.</summary>
+        public static bool Matches(string name, string query)
+        {
+            query = (query ?? "").Trim();
+            if (query.Length == 0) return true;
+            return CultureInfo.InvariantCulture.CompareInfo.IndexOf(name ?? "", query,
+                CompareOptions.IgnoreCase | CompareOptions.IgnoreNonSpace) >= 0;
+        }
     }
 
     public static class Fmt
     {
         private static readonly CultureInfo Cz = new CultureInfo("cs-CZ");
 
-        public static string Ms(int ms)
+        public static string Ms(long ms)
         {
             if (ms < 1000) return ms + " ms";
             if (ms < 60000) return (ms / 1000.0).ToString("0.##", Cz) + " s";
-            int min = ms / 60000;
-            double sec = (ms % 60000) / 1000.0;
-            return min + " min " + sec.ToString("0", Cz) + " s";
+            long sec = (ms + 500) / 1000;
+            if (sec < 3600) return (sec / 60) + " min " + (sec % 60) + " s";
+            long min = (sec + 30) / 60;
+            return (min / 60) + " h " + (min % 60) + " min";
         }
 
         public static string Plural(int n, string one, string few, string many)

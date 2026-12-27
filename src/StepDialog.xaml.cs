@@ -4,6 +4,7 @@ using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
 
 namespace Makra
 {
@@ -13,11 +14,10 @@ namespace Makra
         private readonly MainWindow _main;
         private readonly bool _bulk;
         private bool _loading = true;
-
-        private int _keyVk, _keyScan;
-        private bool _keyExt;
-        private Mods _keyMods;
-        private int _pendingModVk;
+        /// <summary>Text pole s casem po nacteni. Kdyz ho uzivatel nezmeni, zustane i cas na desetiny.</summary>
+        private string _loadedTimeout;
+        private RadioButton _loadedTolerance;
+        private string _image;
 
         /// <summary>Vysledny krok po stisku Ulozit.</summary>
         public MacroAction Result { get; private set; }
@@ -34,7 +34,16 @@ namespace Makra
             _main = main;
             _bulk = bulk;
             SourceInitialized += (s, e) => Theme.StyleWindow(this);
+            MaxHeight = SystemParameters.WorkArea.Height;
+            foreach (var pick in new[] { JumpPick, ThenPick, ElsePick })
+            {
+                pick.EmptyText = "Vybrat značku…";
+                pick.NoChoices = "V makru zatím není žádná značka. Přidej ji přes Přidat krok → Značka.";
+                pick.Choices = () => _main.LabelNames().Select(n => new KeyValuePair<string, string>(n, n)).ToList();
+                pick.Picked += v => ErrorText.Visibility = Visibility.Collapsed;
+            }
             Title = isNew ? "Nový krok" : "Upravit krok";
+            KeyBox.KeyCaptured += (s, e) => ErrorText.Visibility = Visibility.Collapsed;
             Load(isNew);
             _loading = false;
             UpdateVisibility();
@@ -69,7 +78,13 @@ namespace Makra
                 case ActionKind.KeyUp: HeaderText.Text = "Klávesa"; break;
                 case ActionKind.Text: HeaderText.Text = "Napsat text"; break;
                 case ActionKind.Wait: HeaderText.Text = "Pauza"; break;
+                case ActionKind.WaitColor: HeaderText.Text = "Čekat na barvu"; break;
+                case ActionKind.WaitNumber: HeaderText.Text = "Čekat na číslo"; break;
+                case ActionKind.WaitImage: HeaderText.Text = "Čekat na obrázek"; break;
+                case ActionKind.Label: HeaderText.Text = "Značka"; break;
+                case ActionKind.Jump: HeaderText.Text = "Skočit na značku"; break;
                 case ActionKind.Move: HeaderText.Text = "Pohyb myši"; break;
+                case ActionKind.Turn: HeaderText.Text = "Otočení kamery"; break;
             }
 
             CtClick.IsChecked = _a.Kind == ActionKind.Click || !(_a.Kind == ActionKind.MouseDown || _a.Kind == ActionKind.MouseUp);
@@ -88,7 +103,6 @@ namespace Makra
                 var last = _a.Points[_a.Points.Count - 1];
                 XBox.Text = last.X.ToString();
                 YBox.Text = last.Y.ToString();
-                MoveDurBox.Text = _a.MoveDuration.ToString();
                 PosLabel.Text = "Kam pohyb skončí";
             }
             else
@@ -97,32 +111,93 @@ namespace Makra
                 YBox.Text = _a.Y.ToString();
             }
 
-            _keyVk = _a.Vk;
-            _keyScan = _a.Scan;
-            _keyExt = _a.Ext;
-            _keyMods = _a.Modifiers;
-            ShowKey();
+            MoveDurBox.Text = _a.MoveDuration.ToString();
+
+            KeyBox.SetKey(_a.Vk, _a.Scan, _a.Ext, _a.Modifiers);
             KtPress.IsChecked = _a.Kind == ActionKind.KeyPress || !(_a.Kind == ActionKind.KeyDown || _a.Kind == ActionKind.KeyUp);
             KtDown.IsChecked = _a.Kind == ActionKind.KeyDown;
             KtUp.IsChecked = _a.Kind == ActionKind.KeyUp;
 
+            (_a.UntilGone ? WcGone : WcAppear).IsChecked = true;
+            if (_a.Kind == ActionKind.WaitImage)
+            {
+                WcAppear.Content = "Až se obrázek objeví";
+                WcGone.Content = "Až obrázek zmizí";
+            }
+            (_a.Watch ? RwWatch : RwWait).IsChecked = true;
+            (_a.IsArea ? WaArea : WaPoint).IsChecked = true;
+            // u cisla a obrazku musi oblast nekdo vybrat, u barvy je to jen prednastavena velikost
+            string noArea = IsColorKind ? "100" : "";
+            WBox.Text = _a.IsArea ? Math.Max(1, _a.AreaWidth).ToString() : noArea;
+            HBox.Text = _a.IsArea ? Math.Max(1, _a.AreaHeight).ToString() : noArea;
+            ColorBox.Text = isNew ? "" : _a.ColorText; // novy krok nesmi jit ulozit bez vybrane barvy
+            _loadedTolerance = _a.Tolerance < 8 ? Tol0 : _a.Tolerance < 32 ? Tol1 : Tol2;
+            _loadedTolerance.IsChecked = true;
+            TimeoutBox.Text = _loadedTimeout = ((_a.Timeout + 999L) / 1000).ToString();
+            (_a.Else != null ? ToJump : _a.StopOnTimeout ? ToStop : ToGo).IsChecked = true;
+            ElsePick.Value = _a.Else;
+            (_a.Then != null ? ThJump : ThGo).IsChecked = true;
+            ThenPick.Value = JumpPick.Value = _a.Then;
+            LimitBox.Text = _a.Limit.ToString();
+            LabelBox.Text = _a.IsLabel ? _a.Text ?? "" : "";
+            NoteBox.Text = _a.Note ?? "";
+            UpdateSwatch();
+
+            (_a.Below ? NbAtMost : NbAtLeast).IsChecked = true;
+            ValueBox.Text = _a.Value.ToString();
+            MatchBox.Text = _a.Match.ToString();
+            ShowImage(_a.Image);
+
             TextValueBox.Text = _a.Text ?? "";
+            CharDelayBox.Text = _a.EffectiveCharDelay.ToString();
             HoldBox.Text = _a.Hold.ToString();
             DelayBox.Text = _a.Delay.ToString();
+            DelayRandomBox.Text = _a.DelayRandom.ToString();
+            Show(DelayRandomPanel, !_bulk);
             if (_a.Kind == ActionKind.Wait) DelayLabel.Text = "Jak dlouho čekat (ms)";
             UpdateDelayHint();
         }
 
         private bool IsMouseKind { get { return _a.Kind == ActionKind.Click || _a.Kind == ActionKind.MouseDown || _a.Kind == ActionKind.MouseUp; } }
         private bool IsKeyKind { get { return _a.IsKey; } }
+        private bool IsColorKind { get { return _a.Kind == ActionKind.WaitColor; } }
+        private bool IsNumberKind { get { return _a.Kind == ActionKind.WaitNumber; } }
+        private bool IsImageKind { get { return _a.Kind == ActionKind.WaitImage; } }
+
+        /// <summary>Krok se diva na oblast, ne na jeden bod.</summary>
+        private bool UsesArea { get { return IsNumberKind || IsImageKind || (IsColorKind && WaArea.IsChecked == true); } }
 
         private void UpdateVisibility()
         {
             Show(ClickTypePanel, !_bulk && IsMouseKind);
             Show(ButtonPanel, !_bulk && IsMouseKind);
             Show(WheelPanel, !_bulk && _a.Kind == ActionKind.Wheel);
-            Show(PosPanel, !_bulk && (IsMouseKind || _a.Kind == ActionKind.Wheel || _a.Kind == ActionKind.Move));
-            Show(MoveDurPanel, !_bulk && _a.Kind == ActionKind.Move);
+            Show(PosPanel, !_bulk && (IsMouseKind || _a.Kind == ActionKind.Wheel || _a.Kind == ActionKind.Move || _a.IsCondition));
+            bool watch = RwWatch.IsChecked == true, condition = !_bulk && _a.IsCondition;
+            Show(LabelPanel, !_bulk && _a.IsLabel);
+            Show(JumpPanel, !_bulk && _a.Kind == ActionKind.Jump);
+            Show(ConditionPanel, condition);
+            Show(AppearPanel, IsColorKind || IsImageKind);
+            Show(WherePanel, IsColorKind);
+            Show(ColorPanel, !_bulk && IsColorKind);
+            Show(NumberPanel, !_bulk && IsNumberKind);
+            Show(ImagePanel, !_bulk && IsImageKind);
+            Show(ThenPanel, condition);
+            Show(ThenChips, !watch);
+            Show(ThenPick, watch || ThJump.IsChecked == true);
+            ThenLabel.Text = watch ? "Když nastane, skočit na značku" : "Až se to stane";
+            Show(TimeoutPanel, condition && !watch);
+            Show(ElsePick, ToJump.IsChecked == true);
+            Show(NotePanel, !_bulk);
+            bool area = UsesArea;
+            Show(AreaPanel, area);
+            Show(PickColorBtn, area);
+            if (_a.IsCondition)
+            {
+                PosLabel.Text = area ? "Levý horní roh a velikost oblasti" : "Bod na obrazovce";
+                CaptureBtn.Content = area ? "Vybrat tažením" : "Nabrat místo i barvu";
+            }
+            Show(MoveDurPanel, !_bulk && (_a.Kind == ActionKind.Move || _a.Kind == ActionKind.Turn));
             Show(KeyPanel, !_bulk && IsKeyKind);
             Show(TextPanel, !_bulk && _a.Kind == ActionKind.Text);
             bool hold = (IsMouseKind && CtClick.IsChecked == true) || (IsKeyKind && KtPress.IsChecked == true);
@@ -138,7 +213,8 @@ namespace Makra
         {
             if (_bulk || _a.Kind == ActionKind.Wait) { DelayBox.Focus(); DelayBox.SelectAll(); }
             else if (_a.Kind == ActionKind.Text) TextValueBox.Focus();
-            else if (IsKeyKind && _keyVk == 0) KeyBox.Focus();
+            else if (IsKeyKind && KeyBox.Vk == 0) KeyBox.Focus();
+            else if (_a.IsLabel) { LabelBox.Focus(); LabelBox.SelectAll(); }
         }
 
         private void Type_Checked(object sender, RoutedEventArgs e)
@@ -163,87 +239,101 @@ namespace Makra
 
         private void UpdateDelayHint()
         {
-            if (DelayHint == null) return;
-            int v;
-            DelayHint.Text = int.TryParse(DelayBox.Text, out v) && v >= 1000 ? "= " + Fmt.Ms(v) : "1000 ms = 1 sekunda";
+            if (DelayHint == null || DelayRandomBox == null) return;
+            int v, extra;
+            int.TryParse(DelayBox.Text, out v);
+            int.TryParse(DelayRandomBox.Text, out extra);
+            DelayHint.Text = extra > 0 ? "= pokaždé jinak, " + Fmt.Ms(v) + " až " + Fmt.Ms((long)v + extra)
+                : v >= 1000 ? "= " + Fmt.Ms(v) : "1000 ms = 1 sekunda";
         }
 
         // ---------------------------------------------------------------- zamereni
 
         private void Capture_Click(object sender, RoutedEventArgs e)
         {
-            _main.CapturePoint((ok, x, y) =>
+            if (UsesArea)
+            {
+                _main.CaptureRegion((ok, x, y, w, h, px) =>
+                {
+                    if (ok) UseRegion(x, y, w, h, px);
+                    Activate();
+                });
+                return;
+            }
+            _main.CapturePoint((ok, x, y, color) =>
             {
                 if (ok)
                 {
                     XBox.Text = x.ToString();
                     YBox.Text = y.ToString();
+                    if (IsColorKind) UseColor(color);
                     ErrorText.Visibility = Visibility.Collapsed;
                 }
                 Activate();
             });
         }
 
-        // ---------------------------------------------------------------- klavesa
-
-        private void ShowKey()
+        /// <summary>Uzivatel vybral oblast.</summary>
+        /// <param name="px">Co v ni bylo videt, null = nejde precist.</param>
+        internal void UseRegion(int x, int y, int w, int h, int[] px)
         {
-            KeyBox.Text = _keyVk == 0
-                ? (KeyBox.IsKeyboardFocused ? "Stiskni klávesu…" : "Klikni sem a stiskni klávesu")
-                : KeyNames.Combo(_keyMods, _keyVk, _keyScan, _keyExt);
-        }
-
-        private void KeyBox_GotKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e) { ShowKey(); }
-        private void KeyBox_LostKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e) { _pendingModVk = 0; ShowKey(); }
-
-        private static Key RealKey(KeyEventArgs e)
-        {
-            if (e.Key == Key.System) return e.SystemKey;
-            if (e.Key == Key.ImeProcessed) return e.ImeProcessedKey;
-            if (e.Key == Key.DeadCharProcessed) return e.DeadCharProcessedKey;
-            return e.Key;
-        }
-
-        private void KeyBox_PreviewKeyDown(object sender, KeyEventArgs e)
-        {
-            e.Handled = true;
-            int vk = KeyInterop.VirtualKeyFromKey(RealKey(e));
-            if (vk == 0) return;
-            if (KeyNames.IsModifier(vk))
-            {
-                if (!e.IsRepeat) _pendingModVk = vk;
-                return;
-            }
-            _pendingModVk = 0;
-            var m = Keyboard.Modifiers;
-            Mods mods = Mods.None;
-            if ((m & ModifierKeys.Control) != 0) mods |= Mods.Ctrl;
-            if ((m & ModifierKeys.Shift) != 0) mods |= Mods.Shift;
-            if ((m & ModifierKeys.Alt) != 0) mods |= Mods.Alt;
-            if ((m & ModifierKeys.Windows) != 0) mods |= Mods.Win;
-            SetKey(vk, mods);
-        }
-
-        private void KeyBox_PreviewKeyUp(object sender, KeyEventArgs e)
-        {
-            e.Handled = true;
-            int vk = KeyInterop.VirtualKeyFromKey(RealKey(e));
-            if (_pendingModVk != 0 && KeyNames.IsModifier(vk))
-            {
-                // samotny modifikator (napr. jen Shift)
-                SetKey(_pendingModVk, Mods.None);
-                _pendingModVk = 0;
-            }
-        }
-
-        private void SetKey(int vk, Mods mods)
-        {
-            _keyVk = vk;
-            _keyScan = KeyNames.ScanFor(vk);
-            _keyExt = KeyNames.IsExtended(vk);
-            _keyMods = mods;
+            XBox.Text = x.ToString();
+            YBox.Text = y.ToString();
+            WBox.Text = w.ToString();
+            HBox.Text = h.ToString();
             ErrorText.Visibility = Visibility.Collapsed;
-            ShowKey();
+            if (IsNumberKind)
+            {
+                int? n = NumberReader.Read(px, w, h);
+                NumberHint.Text = n.HasValue
+                    ? "Teď je tam číslo " + n.Value + "."
+                    : "Číslo se tam teď nepodařilo přečíst. Vyber oblast těsně kolem něj, bez dalších znaků vlevo.";
+            }
+            if (IsImageKind && px != null) ShowImage(ImagePattern.FromPixels(px, w, h).ToString());
+        }
+
+        private void ShowImage(string image)
+        {
+            var p = ImagePattern.TryParse(image);
+            _image = p == null ? null : image;
+            Show(ImageHint, p == null);
+            ImagePreview.Source = null;
+            if (p == null) return;
+            var bmp = new System.Windows.Media.Imaging.BitmapImage();
+            bmp.BeginInit();
+            bmp.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
+            bmp.StreamSource = new System.IO.MemoryStream(Convert.FromBase64String(image));
+            bmp.EndInit();
+            ImagePreview.Source = bmp;
+        }
+
+        private void PickColor_Click(object sender, RoutedEventArgs e)
+        {
+            _main.CapturePoint((ok, x, y, color) =>
+            {
+                if (ok) UseColor(color);
+                Activate();
+            });
+        }
+
+        private void UseColor(int? color)
+        {
+            if (color.HasValue) ColorBox.Text = "#" + color.Value.ToString("X6");
+        }
+
+        private void ColorBox_TextChanged(object sender, TextChangedEventArgs e)
+        {
+            UpdateSwatch();
+            if (!_loading) ErrorText.Visibility = Visibility.Collapsed;
+        }
+
+        private void UpdateSwatch()
+        {
+            int c;
+            if (Swatch == null) return;
+            Swatch.Background = ScreenColor.TryParse(ColorBox.Text, out c)
+                ? new SolidColorBrush(Color.FromRgb((byte)(c >> 16), (byte)(c >> 8), (byte)c))
+                : null;
         }
 
         // ---------------------------------------------------------------- ulozeni
@@ -274,6 +364,9 @@ namespace Makra
             int delay;
             if (!ReadInt(DelayBox, 0, 3600000, _a.Kind == ActionKind.Wait ? "Délka pauzy" : "Pauza", out delay)) return;
             r.Delay = delay;
+            int random;
+            if (!ReadInt(DelayRandomBox, 0, 3600000, "Náhodná část pauzy", out random)) return;
+            r.DelayRandom = random;
 
             if (_bulk)
             {
@@ -291,10 +384,14 @@ namespace Makra
                 else { r.X = x; r.Y = y; }
             }
 
+            r.Note = string.IsNullOrWhiteSpace(NoteBox.Text) ? null : NoteBox.Text.Trim();
+
             if (HoldPanel.Visibility == Visibility.Visible)
             {
                 int hold;
                 if (!ReadInt(HoldBox, 0, 600000, "Doba držení", out hold)) return;
+                if (IsKeyKind && hold != r.Hold)
+                    r.Repeats = KeyNames.IsModifier(KeyBox.Vk) ? 0 : KeyRepeat.CountFor(hold);
                 r.Hold = hold;
             }
 
@@ -314,19 +411,45 @@ namespace Makra
             }
             else if (IsKeyKind)
             {
-                if (_keyVk == 0) { Fail("Klikni do pole Klávesa a stiskni klávesu, kterou má makro zmáčknout.", KeyBox); return; }
-                r.Vk = _keyVk;
-                r.Scan = _keyScan;
-                r.Ext = _keyExt;
-                r.Modifiers = _keyMods;
+                if (KeyBox.Vk == 0) { Fail("Klikni do pole Klávesa a stiskni klávesu, kterou má makro zmáčknout.", KeyBox); return; }
+                r.Vk = KeyBox.Vk;
+                r.Scan = KeyBox.Scan;
+                r.Ext = KeyBox.Ext;
+                r.Modifiers = KeyBox.Modifiers;
                 r.Kind = KtDown.IsChecked == true ? ActionKind.KeyDown : KtUp.IsChecked == true ? ActionKind.KeyUp : ActionKind.KeyPress;
             }
             else if (r.Kind == ActionKind.Text)
             {
                 if (string.IsNullOrEmpty(TextValueBox.Text)) { Fail("Napiš text, který se má napsat.", TextValueBox); return; }
+                int tempo;
+                if (!ReadInt(CharDelayBox, 1, 10000, "Tempo psaní", out tempo)) return;
                 r.Text = TextValueBox.Text;
+                r.CharDelay = tempo;
             }
-            else if (r.Kind == ActionKind.Move)
+            else if (r.IsLabel)
+            {
+                string name = (LabelBox.Text ?? "").Trim();
+                if (name.Length == 0) { Fail("Napiš jméno značky, třeba „Začátek“.", LabelBox); return; }
+                if (!Labels.Same(name, r.Text) && _main.LabelNames().Exists(n => Labels.Same(n, name)))
+                {
+                    Fail("Značka „" + name + "“ už v makru je, vyber jiné jméno.", LabelBox);
+                    return;
+                }
+                r.Text = name;
+            }
+            else if (r.Kind == ActionKind.Jump)
+            {
+                int limit;
+                if (JumpPick.Value == null) { Fail("Vyber značku, na kterou se má skočit.", JumpPick); return; }
+                if (!ReadInt(LimitBox, 0, 1000000, "Počet skoků", out limit)) return;
+                r.Then = JumpPick.Value;
+                r.Limit = limit;
+            }
+            else if (r.IsCondition)
+            {
+                if (!ReadCondition(r)) return;
+            }
+            else if (r.Kind == ActionKind.Move || r.Kind == ActionKind.Turn)
             {
                 int dur;
                 if (!ReadInt(MoveDurBox, 0, 600000, "Délka pohybu", out dur)) return;
@@ -335,6 +458,66 @@ namespace Makra
 
             Result = r;
             DialogResult = true;
+        }
+
+        private bool ReadCondition(MacroAction r)
+        {
+            int w = 0, h = 0;
+            if (IsColorKind)
+            {
+                int color;
+                if (!ScreenColor.TryParse(ColorBox.Text, out color))
+                    return Fail("Vyber barvu tlačítkem „" + (PickColorBtn.Visibility == Visibility.Visible ? PickColorBtn.Content : CaptureBtn.Content) +
+                                "“, nebo ji napiš, třeba #FF8800.", ColorBox);
+                r.Color = color;
+                if (_loadedTolerance.IsChecked != true)
+                    r.Tolerance = Tol0.IsChecked == true ? 0 : Tol1.IsChecked == true ? 16 : 48;
+            }
+            if (IsImageKind && _image == null) return Fail("Vyber obrázek tlačítkem „" + CaptureBtn.Content + "“.", null);
+            if (IsNumberKind && WBox.Text.Length == 0) return Fail("Vyber oblast s číslem tlačítkem „" + CaptureBtn.Content + "“.", null);
+            if (UsesArea)
+            {
+                if (!ReadInt(WBox, 1, 100000, "Šířka oblasti", out w)) return false;
+                if (!ReadInt(HBox, 1, 100000, "Výška oblasti", out h)) return false;
+            }
+            if (IsNumberKind)
+            {
+                int value;
+                if (!ReadInt(ValueBox, 0, 999999999, "Číslo", out value)) return false;
+                r.Value = value;
+                r.Below = NbAtMost.IsChecked == true;
+            }
+            if (IsImageKind)
+            {
+                int match;
+                if (!ReadInt(MatchBox, 1, 100, "Shoda", out match)) return false;
+                r.Image = _image;
+                r.Match = match;
+            }
+            r.AreaWidth = w;
+            r.AreaHeight = h;
+            r.UntilGone = !IsNumberKind && WcGone.IsChecked == true;
+            return ReadOutcome(r);
+        }
+
+        /// <summary>Co se stane po splneni a po vyprseni casu.</summary>
+        private bool ReadOutcome(MacroAction r)
+        {
+            bool watch = RwWatch.IsChecked == true;
+            bool jump = watch || ThJump.IsChecked == true, jumpElse = !watch && ToJump.IsChecked == true;
+            if (jump && ThenPick.Value == null) return Fail("Vyber značku, na kterou se má skočit, až se to stane.", ThenPick);
+            if (jumpElse && ElsePick.Value == null) return Fail("Vyber značku, na kterou se má skočit, když se makro nedočká.", ElsePick);
+            if (!watch)
+            {
+                int timeout;
+                if (!ReadInt(TimeoutBox, 0, 86400, "Nejdelší čekání", out timeout)) return false;
+                if (TimeoutBox.Text != _loadedTimeout) r.Timeout = timeout * 1000;
+                r.StopOnTimeout = ToStop.IsChecked == true;
+            }
+            r.Watch = watch;
+            r.Then = jump ? ThenPick.Value : null;
+            r.Else = jumpElse ? ElsePick.Value : null;
+            return true;
         }
 
         /// <summary>Posune konec drahy na novy bod, zbytek drahy plynule dorovna.</summary>

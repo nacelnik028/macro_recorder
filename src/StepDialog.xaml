@@ -1,6 +1,7 @@
 <Window x:Class="Makra.StepDialog"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:Makra"
         Title="Upravit krok" Width="480" SizeToContent="Height"
         ResizeMode="NoResize" WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
         Background="{DynamicResource WindowBg}" Foreground="{DynamicResource Text}"
@@ -16,8 +17,8 @@
         </Style>
     </Window.Resources>
 
-    <StackPanel Margin="26,22,26,22">
-        <StackPanel Orientation="Horizontal" Margin="0,0,0,22">
+    <DockPanel Margin="26,22,26,22">
+        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,22">
             <Border Width="38" Height="38" CornerRadius="8" Background="{DynamicResource AccentSoft}">
                 <TextBlock x:Name="HeaderIcon" Style="{StaticResource Icon}" FontSize="18" HorizontalAlignment="Center"
                            Foreground="{DynamicResource Accent}" />
@@ -28,6 +29,15 @@
             </StackPanel>
         </StackPanel>
 
+        <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right">
+            <Button Content="Zrušit" IsCancel="True" MinWidth="96" Margin="0,0,8,0" />
+            <Button Content="Uložit" Style="{StaticResource AccentButton}" IsDefault="True" MinWidth="96" Click="Ok_Click" />
+        </StackPanel>
+        <TextBlock x:Name="ErrorText" DockPanel.Dock="Bottom" Foreground="{DynamicResource Record}" TextWrapping="Wrap" Margin="0,0,0,14"
+                   Visibility="Collapsed" />
+
+        <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,0,-16,0" Padding="0,0,16,0" Focusable="False">
+        <StackPanel>
         <!-- Typ akce mysi -->
         <StackPanel x:Name="ClickTypePanel" Style="{StaticResource Section}">
             <TextBlock Text="Co udělat" Style="{StaticResource Label}" />
@@ -63,6 +73,46 @@
             <TextBox x:Name="WheelCountBox" Width="90" HorizontalAlignment="Left" PreviewTextInput="Digits_PreviewTextInput" />
         </StackPanel>
 
+        <!-- Znacka -->
+        <StackPanel x:Name="LabelPanel" Style="{StaticResource Section}">
+            <TextBlock Text="Jméno značky" Style="{StaticResource Label}" />
+            <TextBox x:Name="LabelBox" MaxLength="60" />
+            <TextBlock Style="{StaticResource Caption}" FontSize="12.5" TextWrapping="Wrap" Margin="0,8,0,0"
+                       Text="Značka sama nic nedělá. Jiné kroky na ni umí skočit a při přehrávání je vidět, ve které části makro je." />
+        </StackPanel>
+
+        <!-- Skok -->
+        <StackPanel x:Name="JumpPanel" Style="{StaticResource Section}">
+            <TextBlock Text="Na kterou značku" Style="{StaticResource Label}" />
+            <local:PickButton x:Name="JumpPick" HorizontalAlignment="Left" AutomationProperties.Name="Značka" />
+            <TextBlock Text="Nejvýš kolikrát v jednom průchodu (0 = bez omezení)" Style="{StaticResource Label}" Margin="0,14,0,6" />
+            <TextBox x:Name="LimitBox" Width="90" HorizontalAlignment="Left" PreviewTextInput="Digits_PreviewTextInput" />
+        </StackPanel>
+
+        <!-- Cekani na neco na obrazovce -->
+        <StackPanel x:Name="ConditionPanel" Style="{StaticResource Section}">
+            <TextBlock Text="Jak" Style="{StaticResource Label}" />
+            <WrapPanel>
+                <RadioButton x:Name="RwWait" Style="{StaticResource Chip}" GroupName="rw" Content="Počkat v tomto kroku" Checked="Type_Checked" />
+                <RadioButton x:Name="RwWatch" Style="{StaticResource Chip}" GroupName="rw" Content="Hlídat pořád na pozadí" Checked="Type_Checked"
+                             ToolTip="Makro jde hned dál. Kdykoli podmínka nastane, skočí na zvolenou značku." />
+            </WrapPanel>
+            <StackPanel x:Name="AppearPanel" Margin="0,14,0,0">
+                <TextBlock Text="Na co čekat" Style="{StaticResource Label}" />
+                <WrapPanel>
+                    <RadioButton x:Name="WcAppear" Style="{StaticResource Chip}" GroupName="wc" Content="Až se barva objeví" />
+                    <RadioButton x:Name="WcGone" Style="{StaticResource Chip}" GroupName="wc" Content="Až barva zmizí" />
+                </WrapPanel>
+            </StackPanel>
+            <StackPanel x:Name="WherePanel" Margin="0,14,0,0">
+                <TextBlock Text="Kde hledat" Style="{StaticResource Label}" />
+                <WrapPanel>
+                    <RadioButton x:Name="WaPoint" Style="{StaticResource Chip}" GroupName="wa" Content="V jednom bodě" Checked="Type_Checked" />
+                    <RadioButton x:Name="WaArea" Style="{StaticResource Chip}" GroupName="wa" Content="Kdekoli v oblasti" Checked="Type_Checked" />
+                </WrapPanel>
+            </StackPanel>
+        </StackPanel>
+
         <!-- Pozice -->
         <StackPanel x:Name="PosPanel" Style="{StaticResource Section}">
             <TextBlock x:Name="PosLabel" Text="Pozice na obrazovce" Style="{StaticResource Label}" />
@@ -71,9 +121,89 @@
                 <TextBox x:Name="XBox" Width="84" PreviewTextInput="SignedDigits_PreviewTextInput" />
                 <TextBlock Text="Y" VerticalAlignment="Center" Foreground="{DynamicResource SubText}" Margin="16,0,8,0" />
                 <TextBox x:Name="YBox" Width="84" PreviewTextInput="SignedDigits_PreviewTextInput" />
-                <Button Tag="&#xE81D;" Content="Zaměřit" Margin="14,0,0,0" Click="Capture_Click"
+                <Button x:Name="CaptureBtn" Tag="&#xE81D;" Content="Zaměřit" Margin="14,0,0,0" Click="Capture_Click"
                         ToolTip="Okno se schová a ty klikneš na místo na obrazovce." />
             </StackPanel>
+            <StackPanel x:Name="AreaPanel" Orientation="Horizontal" Margin="0,8,0,0">
+                <TextBlock Text="Šířka" VerticalAlignment="Center" Foreground="{DynamicResource SubText}" Margin="0,0,8,0" />
+                <TextBox x:Name="WBox" Width="72" PreviewTextInput="Digits_PreviewTextInput" />
+                <TextBlock Text="Výška" VerticalAlignment="Center" Foreground="{DynamicResource SubText}" Margin="16,0,8,0" />
+                <TextBox x:Name="HBox" Width="72" PreviewTextInput="Digits_PreviewTextInput" />
+            </StackPanel>
+        </StackPanel>
+
+        <!-- Jaka barva -->
+        <StackPanel x:Name="ColorPanel" Style="{StaticResource Section}">
+            <TextBlock Text="Barva" Style="{StaticResource Label}" />
+            <StackPanel Orientation="Horizontal">
+                <Border x:Name="Swatch" Width="32" Height="32" CornerRadius="6" BorderThickness="1"
+                        BorderBrush="{DynamicResource StrokeStrong}" />
+                <TextBox x:Name="ColorBox" Width="110" Margin="8,0,0,0" MaxLength="7" TextChanged="ColorBox_TextChanged"
+                         ToolTip="Například #FF8800" AutomationProperties.Name="Barva" />
+                <Button x:Name="PickColorBtn" Tag="&#xEF3C;" Content="Nabrat barvu" Margin="14,0,0,0" Click="PickColor_Click"
+                        ToolTip="Okno se schová a ty klikneš na barvu na obrazovce." />
+            </StackPanel>
+            <TextBlock Text="Shoda s barvou" Style="{StaticResource Label}" Margin="0,14,0,6" />
+            <WrapPanel>
+                <RadioButton x:Name="Tol0" Style="{StaticResource Chip}" GroupName="tol" Content="Přesná" Tag="0" />
+                <RadioButton x:Name="Tol1" Style="{StaticResource Chip}" GroupName="tol" Content="Podobná" Tag="16" />
+                <RadioButton x:Name="Tol2" Style="{StaticResource Chip}" GroupName="tol" Content="Volná" Tag="48" />
+            </WrapPanel>
+        </StackPanel>
+
+        <!-- Cislo -->
+        <StackPanel x:Name="NumberPanel" Style="{StaticResource Section}">
+            <TextBlock x:Name="NumberHint" Style="{StaticResource Caption}" FontSize="12.5" TextWrapping="Wrap" Margin="0,-8,0,14"
+                       Text="Vyber oblast těsně kolem čísla, ať se do ní vejde i delší číslo." />
+            <TextBlock Text="Čekat, až bude číslo" Style="{StaticResource Label}" />
+            <StackPanel Orientation="Horizontal">
+                <RadioButton x:Name="NbAtLeast" Style="{StaticResource Chip}" GroupName="nb" Content="aspoň" />
+                <RadioButton x:Name="NbAtMost" Style="{StaticResource Chip}" GroupName="nb" Content="nejvýš" />
+                <TextBox x:Name="ValueBox" Width="110" MaxLength="9" Margin="10,0,0,0" PreviewTextInput="Digits_PreviewTextInput"
+                         AutomationProperties.Name="Číslo" />
+            </StackPanel>
+        </StackPanel>
+
+        <!-- Obrazek -->
+        <StackPanel x:Name="ImagePanel" Style="{StaticResource Section}">
+            <Border Background="{DynamicResource CardBg}" BorderBrush="{DynamicResource Stroke}" BorderThickness="1" CornerRadius="6"
+                    HorizontalAlignment="Left" Padding="6" MinWidth="120" MinHeight="60" Margin="0,-6,0,14">
+                <Grid>
+                    <TextBlock x:Name="ImageHint" Text="Obrázek vybereš tažením na obrazovce." Style="{StaticResource Caption}" Margin="8" VerticalAlignment="Center" />
+                    <Image x:Name="ImagePreview" MaxWidth="320" MaxHeight="160" Stretch="Uniform" />
+                </Grid>
+            </Border>
+            <TextBlock Text="Jak přesně musí sedět (%)" Style="{StaticResource Label}" />
+            <StackPanel Orientation="Horizontal">
+                <TextBox x:Name="MatchBox" Width="84" MaxLength="3" PreviewTextInput="Digits_PreviewTextInput" />
+                <TextBlock Text="90 je běžná hodnota, 98 pozná i malé posunutí" Style="{StaticResource Caption}" FontSize="12.5"
+                           VerticalAlignment="Center" Margin="12,0,0,0" />
+            </StackPanel>
+        </StackPanel>
+
+        <!-- Co po splneni -->
+        <StackPanel x:Name="ThenPanel" Style="{StaticResource Section}">
+            <TextBlock x:Name="ThenLabel" Text="Až se to stane" Style="{StaticResource Label}" />
+            <WrapPanel>
+                <WrapPanel x:Name="ThenChips">
+                    <RadioButton x:Name="ThGo" Style="{StaticResource Chip}" GroupName="th" Content="pokračovat dál" Checked="Type_Checked" />
+                    <RadioButton x:Name="ThJump" Style="{StaticResource Chip}" GroupName="th" Content="skočit na značku" Checked="Type_Checked" />
+                </WrapPanel>
+                <local:PickButton x:Name="ThenPick" Margin="6,0,0,0" AutomationProperties.Name="Značka po splnění" />
+            </WrapPanel>
+        </StackPanel>
+
+        <!-- Jak dlouho cekat -->
+        <StackPanel x:Name="TimeoutPanel" Style="{StaticResource Section}">
+            <TextBlock Text="Nejdéle čekat (sekundy, 0 = bez omezení)" Style="{StaticResource Label}" />
+            <TextBox x:Name="TimeoutBox" Width="84" HorizontalAlignment="Left" PreviewTextInput="Digits_PreviewTextInput" />
+            <TextBlock Text="Když se nedočká" Style="{StaticResource Label}" Margin="0,14,0,6" />
+            <WrapPanel>
+                <RadioButton x:Name="ToStop" Style="{StaticResource Chip}" GroupName="to" Content="zastavit makro" Checked="Type_Checked" />
+                <RadioButton x:Name="ToGo" Style="{StaticResource Chip}" GroupName="to" Content="pokračovat dál" Checked="Type_Checked" />
+                <RadioButton x:Name="ToJump" Style="{StaticResource Chip}" GroupName="to" Content="skočit na značku" Checked="Type_Checked" />
+            </WrapPanel>
+            <local:PickButton x:Name="ElsePick" HorizontalAlignment="Left" Margin="0,8,0,0" AutomationProperties.Name="Značka po vypršení" />
         </StackPanel>
 
         <!-- Delka pohybu -->
@@ -85,9 +215,7 @@
         <!-- Klavesa -->
         <StackPanel x:Name="KeyPanel" Style="{StaticResource Section}">
             <TextBlock Text="Klávesa (klikni do pole a stiskni ji, klidně i s Ctrl / Shift / Alt)" Style="{StaticResource Label}" />
-            <TextBox x:Name="KeyBox" IsReadOnly="True" IsReadOnlyCaretVisible="False" Cursor="Hand" FontWeight="SemiBold"
-                     PreviewKeyDown="KeyBox_PreviewKeyDown" PreviewKeyUp="KeyBox_PreviewKeyUp"
-                     GotKeyboardFocus="KeyBox_GotKeyboardFocus" LostKeyboardFocus="KeyBox_LostKeyboardFocus" />
+            <local:KeyCaptureBox x:Name="KeyBox" AutomationProperties.Name="Klávesa" />
             <TextBlock Text="Co udělat" Style="{StaticResource Label}" Margin="0,14,0,6" />
             <WrapPanel>
                 <RadioButton x:Name="KtPress" Style="{StaticResource Chip}" GroupName="kt" Content="Stisknout a pustit" Checked="Type_Checked" />
@@ -101,6 +229,8 @@
             <TextBlock Text="Text, který se napíše" Style="{StaticResource Label}" />
             <TextBox x:Name="TextValueBox" Height="110" AcceptsReturn="True" AcceptsTab="True" TextWrapping="Wrap"
                      VerticalContentAlignment="Top" ScrollViewer.VerticalScrollBarVisibility="Auto" />
+            <TextBlock Text="Tempo psaní (ms na znak)" Style="{StaticResource Label}" Margin="0,14,0,6" />
+            <TextBox x:Name="CharDelayBox" Width="120" HorizontalAlignment="Left" PreviewTextInput="Digits_PreviewTextInput" />
         </StackPanel>
 
         <!-- Drzeni -->
@@ -116,14 +246,19 @@
                 <TextBox x:Name="DelayBox" Width="120" PreviewTextInput="Digits_PreviewTextInput" TextChanged="DelayBox_TextChanged" />
                 <TextBlock x:Name="DelayHint" Style="{StaticResource Caption}" FontSize="12.5" VerticalAlignment="Center" Margin="12,0,0,0" />
             </StackPanel>
+            <StackPanel x:Name="DelayRandomPanel" Margin="0,14,0,0">
+                <TextBlock Text="Náhodně přidat až (ms, 0 = pauza je vždy stejná)" Style="{StaticResource Label}" />
+                <TextBox x:Name="DelayRandomBox" Width="120" HorizontalAlignment="Left" PreviewTextInput="Digits_PreviewTextInput"
+                         TextChanged="DelayBox_TextChanged" />
+            </StackPanel>
         </StackPanel>
 
-        <TextBlock x:Name="ErrorText" Foreground="{DynamicResource Record}" TextWrapping="Wrap" Margin="0,-6,0,14"
-                   Visibility="Collapsed" />
-
-        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-            <Button Content="Zrušit" IsCancel="True" MinWidth="96" Margin="0,0,8,0" />
-            <Button Content="Uložit" Style="{StaticResource AccentButton}" IsDefault="True" MinWidth="96" Click="Ok_Click" />
+        <!-- Poznamka -->
+        <StackPanel x:Name="NotePanel" Style="{StaticResource Section}">
+            <TextBlock Text="Poznámka, k čemu krok je (nepovinná)" Style="{StaticResource Label}" />
+            <TextBox x:Name="NoteBox" MaxLength="200" />
         </StackPanel>
-    </StackPanel>
+        </StackPanel>
+        </ScrollViewer>
+    </DockPanel>
 </Window>

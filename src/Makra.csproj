@@ -23,6 +23,8 @@
   <ItemGroup>
     <Reference Include="System" />
     <Reference Include="System.Core" />
+    <Reference Include="System.Drawing" />
+    <Reference Include="System.Windows.Forms" />
     <Reference Include="System.Xml" />
     <Reference Include="System.Xaml" />
     <Reference Include="System.Runtime.Serialization" />
@@ -35,6 +37,8 @@
     <Page Include="Styles.xaml" />
     <Page Include="MainWindow.xaml" />
     <Page Include="StepDialog.xaml" />
+    <Page Include="SettingsDialog.xaml" />
+    <Page Include="HotkeyDialog.xaml" />
     <Compile Include="App.xaml.cs">
       <DependentUpon>App.xaml</DependentUpon>
     </Compile>
@@ -44,12 +48,39 @@
     <Compile Include="StepDialog.xaml.cs">
       <DependentUpon>StepDialog.xaml</DependentUpon>
     </Compile>
+    <Compile Include="SettingsDialog.xaml.cs">
+      <DependentUpon>SettingsDialog.xaml</DependentUpon>
+    </Compile>
+    <Compile Include="HotkeyDialog.xaml.cs">
+      <DependentUpon>HotkeyDialog.xaml</DependentUpon>
+    </Compile>
+    <Compile Include="MainWindow.Macros.cs">
+      <DependentUpon>MainWindow.xaml</DependentUpon>
+    </Compile>
+    <Compile Include="MainWindow.Steps.cs">
+      <DependentUpon>MainWindow.xaml</DependentUpon>
+    </Compile>
     <Compile Include="AssemblyInfo.cs" />
+    <Compile Include="KeyCaptureBox.cs" />
+    <Compile Include="RegionFrame.cs" />
+    <Compile Include="TrayIcon.cs" />
     <Compile Include="Native.cs" />
     <Compile Include="Models.cs" />
     <Compile Include="Storage.cs" />
+    <Compile Include="Hotkeys.cs" />
     <Compile Include="InputHooks.cs" />
+    <Compile Include="RawMouse.cs" />
+    <Compile Include="Recorder.cs" />
     <Compile Include="Player.cs" />
+    <Compile Include="SystemInput.cs" />
+    <Compile Include="ScreenColor.cs" />
+    <Compile Include="Rules.cs" />
+    <Compile Include="OpenWindows.cs" />
+    <Compile Include="PlayLog.cs" />
+    <Compile Include="PickButton.cs" />
+    <Compile Include="NumberReader.cs" />
+    <Compile Include="ImagePattern.cs" />
+    <Compile Include="StepOps.cs" />
     <Compile Include="Theme.cs" />
     <Compile Include="Overlay.cs" />
     <Resource Include="Makra.ico" />

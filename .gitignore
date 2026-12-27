@@ -1,1 +1,25 @@
+# sestavená aplikace, testy a záznamy simulace
 build/
+bin/
+obj/
+
+# Visual Studio
+.vs/
+*.user
+*.suo
+
+# Python
+__pycache__/
+*.pyc
+
+# exportovaná makra a záznamy můžou obsahovat napsaná hesla
+*.makro
+posledni-prehravani*.txt
+
+# osobní nastavení Claude Code
+.claude/settings.local.json
+CLAUDE.local.md
+
+# dočasné soubory Windows
+Thumbs.db
+Desktop.ini

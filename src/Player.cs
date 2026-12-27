@@ -1,197 +1,274 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Runtime.InteropServices;
+using System.Globalization;
 using System.Threading;
 
 namespace Makra
 {
-    /// <summary>Prevod surove nahravky na prehledne kroky.</summary>
-    public static class Recorder
+    public enum PlayOutcome { Finished, Stopped, Timeout, Failed }
+
+    public sealed class PlayResult
     {
-        public static List<MacroAction> Compact(List<RawEvent> events, bool trimTrailingMoves)
+        public PlayOutcome Outcome;
+        /// <summary>Index kroku, na kterem prehravani skoncilo.</summary>
+        public int Step;
+        /// <summary>Proc se prehravani zastavilo (u Timeout a Failed).</summary>
+        public string Error;
+    }
+
+    public sealed class PlayRequest
+    {
+        public List<MacroAction> Actions;
+        /// <summary>0 = porad dokola.</summary>
+        public int Repeat = 1;
+        /// <summary>Pauza mezi opakovanimi v ms. Rychlost ji nemeni.</summary>
+        public int RepeatPause;
+        public double Speed = 1;
+        /// <summary>Nazev procesu, do ktereho se smi hrat. null = kamkoli.</summary>
+        public string OnlyIn;
+    }
+
+    /// <summary>Automaticke opakovani drzene klavesy tak, jak ho dela Windows (500 ms, pak asi 30x za sekundu).</summary>
+    public static class KeyRepeat
+    {
+        public const int FirstMs = 500;
+        public const int NextMs = 33;
+
+        public static int CountFor(int holdMs)
         {
-            var actions = new List<MacroAction>();
-            long prevAbs = 0;
-            MacroAction move = null;
-
-            foreach (var e in events)
-            {
-                long abs = (long)Math.Round(e.Time);
-                int dt = (int)Math.Max(0, abs - prevAbs);
-                prevAbs = abs;
-
-                if (e.Type == RawEvent.Move)
-                {
-                    if (move == null)
-                    {
-                        move = new MacroAction { Kind = ActionKind.Move, Delay = dt, Points = new List<MovePoint>() };
-                        move.Points.Add(new MovePoint(e.X, e.Y, 0));
-                    }
-                    else
-                    {
-                        var pts = move.Points;
-                        var last = pts[pts.Count - 1];
-                        // ztencime body na ~1 za 12 ms (plynule, ale ne zbytecne velke)
-                        if (pts.Count > 1 && last.T + dt <= 12)
-                        {
-                            last.X = e.X; last.Y = e.Y; last.T += dt;
-                        }
-                        else pts.Add(new MovePoint(e.X, e.Y, dt));
-                    }
-                    continue;
-                }
-
-                if (move != null) { actions.Add(move); move = null; }
-
-                var a = new MacroAction { Delay = dt, X = e.X, Y = e.Y };
-                switch (e.Type)
-                {
-                    case RawEvent.Down: a.Kind = ActionKind.MouseDown; a.Button = e.Button; break;
-                    case RawEvent.Up: a.Kind = ActionKind.MouseUp; a.Button = e.Button; break;
-                    case RawEvent.Wheel: a.Kind = ActionKind.Wheel; a.Delta = e.Data; break;
-                    case RawEvent.HWheel: a.Kind = ActionKind.Wheel; a.Delta = e.Data; a.Horizontal = true; break;
-                    case RawEvent.KeyDown:
-                    case RawEvent.KeyUp:
-                        a.Kind = e.Type == RawEvent.KeyDown ? ActionKind.KeyDown : ActionKind.KeyUp;
-                        a.X = 0; a.Y = 0;
-                        a.Vk = e.Vk; a.Scan = e.Scan; a.Ext = e.Ext;
-                        break;
-                }
-                actions.Add(a);
-            }
-            if (move != null && !trimTrailingMoves) actions.Add(move);
-
-            MergePairs(actions);
-            if (actions.Count > 0) actions[0].Delay = 0;
-            return actions;
-        }
-
-        /// <summary>Stisk + uvolneni hned po sobe = jeden krok "Klik" / "Klavesa".</summary>
-        private static void MergePairs(List<MacroAction> a)
-        {
-            for (int i = 0; i < a.Count; i++)
-            {
-                var d = a[i];
-                if (d.Kind == ActionKind.MouseDown)
-                {
-                    int j = i + 1;
-                    int extra = 0;
-                    if (j < a.Count && a[j].Kind == ActionKind.Move && IsSmallMove(a[j], d.X, d.Y))
-                    {
-                        extra = a[j].Delay + a[j].MoveDuration;
-                        j++;
-                    }
-                    if (j < a.Count && a[j].Kind == ActionKind.MouseUp && a[j].Button == d.Button &&
-                        Math.Abs(a[j].X - d.X) <= 4 && Math.Abs(a[j].Y - d.Y) <= 4)
-                    {
-                        var c = new MacroAction
-                        {
-                            Kind = ActionKind.Click, Delay = d.Delay, X = d.X, Y = d.Y,
-                            Button = d.Button, Hold = extra + a[j].Delay
-                        };
-                        a.RemoveRange(i, j - i + 1);
-                        a.Insert(i, c);
-                    }
-                }
-                else if (d.Kind == ActionKind.KeyDown && i + 1 < a.Count)
-                {
-                    var u = a[i + 1];
-                    if (u.Kind == ActionKind.KeyUp && u.Vk == d.Vk)
-                    {
-                        var p = new MacroAction
-                        {
-                            Kind = ActionKind.KeyPress, Delay = d.Delay, Vk = d.Vk, Scan = d.Scan,
-                            Ext = d.Ext, Hold = u.Delay
-                        };
-                        a.RemoveRange(i, 2);
-                        a.Insert(i, p);
-                    }
-                }
-            }
-        }
-
-        private static bool IsSmallMove(MacroAction m, int x, int y)
-        {
-            if (m.Points == null) return true;
-            foreach (var p in m.Points)
-                if (Math.Abs(p.X - x) > 4 || Math.Abs(p.Y - y) > 4) return false;
-            return true;
+            return holdMs < FirstMs ? 0 : 1 + (holdMs - FirstMs) / NextMs;
         }
     }
 
-    /// <summary>Prehravani makra na pozadi pomoci SendInput.</summary>
+    /// <summary>Prehravani makra na pozadi.</summary>
     public sealed class Player
     {
-        private volatile bool _cancel;
-        private Thread _thread;
+        /// <summary>O kolik se prehravani smi opozdit, nez prestane ztraceny cas dohanet (treba po uspani pocitace).</summary>
+        private const double MaxLagMs = 250;
+        private readonly Random _random = new Random();
+        private const int PollMs = 30;
+        private const int ModifierWaitMs = 1500;
+        /// <summary>Jak casto se behem cekani kontroluji hlidana pravidla.</summary>
+        private const int WatchMs = 200;
+        /// <summary>Jak dlouho musi byt okno zpatky vepredu, nez se pokracuje.</summary>
+        private const int ReturnMs = 300;
+
+        private sealed class TimeoutReached : Exception
+        {
+            public TimeoutReached(string why) : base(why) { }
+        }
+
+        /// <summary>Hlidane pravidlo prerusilo krok.</summary>
+        private sealed class RuleFired : Exception
+        {
+            public MacroAction Rule;
+        }
+
+        private sealed class Watcher
+        {
+            public MacroAction Rule;
+            public int Hits;
+            /// <summary>Uz zareagovalo a podminka od te doby porad plati.</summary>
+            public bool Done;
+        }
+
+        private sealed class HeldKey
+        {
+            public int Scan;
+            public bool Ext;
+        }
+
+        private readonly IInputSink _input;
+        private readonly IScreen _screen;
         private readonly bool[] _buttonsDown = new bool[5];
-        private readonly HashSet<int> _keysDown = new HashSet<int>();
-        private static readonly int InputSize = Marshal.SizeOf(typeof(Native.INPUT));
+        private readonly Dictionary<int, HeldKey> _keysDown = new Dictionary<int, HeldKey>();
+        private readonly List<Watcher> _watchers = new List<Watcher>();
+        private readonly Dictionary<MacroAction, int> _jumps = new Dictionary<MacroAction, int>();
+        private readonly Dictionary<MacroAction, ImagePattern> _patterns = new Dictionary<MacroAction, ImagePattern>();
+        private List<MacroAction> _steps;
+        private string _onlyIn;
+        private double _nextWatch;
+        private int _lastX, _lastY;
+        /// <summary>Co podminka naposledy videla, pro zaznam a hlaseni.</summary>
+        private string _seen;
+        /// <summary>Hra prave drzi kurzor na miste kvuli otaceni kamery (do pusteni praveho tlacitka).</summary>
+        private bool _turning;
+        private Stopwatch _sw;
+        private volatile bool _cancel;
+        private volatile bool _running;
+        private Thread _thread;
 
         /// <summary>(opakovani, index kroku) – vola se z vlakna prehravace.</summary>
         public event Action<int, int> StepStarted;
 
-        /// <summary>true = zastaveno uzivatelem – vola se z vlakna prehravace.</summary>
-        public event Action<bool> Finished;
+        /// <summary>Radky zaznamu, co se pri prehravani delo. Neobsahuje text ani klavesy.</summary>
+        public event Action<string> Traced;
 
-        public bool IsRunning { get { return _thread != null && _thread.IsAlive; } }
+        /// <summary>true = ceka, az bude vepredu spravne okno.</summary>
+        public event Action<bool> Paused;
 
-        public void Start(List<MacroAction> actions, int repeat, double speed)
+        /// <summary>Vola se z vlakna prehravace, kdyz uz je vsechno pustene.</summary>
+        public event Action<PlayResult> Finished;
+
+        public Player(IInputSink input, IScreen screen)
         {
-            if (IsRunning) return;
+            _input = input;
+            _screen = screen;
+        }
+
+        public bool IsRunning { get { return _running; } }
+
+        public bool Start(PlayRequest r)
+        {
+            if (_running) return false;
             _cancel = false;
-            if (speed <= 0) speed = 1;
-            _thread = new Thread(() => Run(actions, repeat, speed));
+            _running = true;
+            _thread = new Thread(() => Run(r));
             _thread.Name = "Makra player";
             _thread.IsBackground = true;
             _thread.Priority = ThreadPriority.AboveNormal;
             _thread.Start();
+            return true;
         }
 
         public void Stop() { _cancel = true; }
 
-        private void Run(List<MacroAction> actions, int repeat, double speed)
+        /// <summary>Zastavi a pocka, az prehravac pusti vsechny klavesy a tlacitka. false = nestihl to.</summary>
+        public bool StopAndWait(int ms)
         {
-            bool cancelled = false;
+            _cancel = true;
+            var t = _thread;
+            return t == null || t.Join(ms);
+        }
+
+        private void Run(PlayRequest r)
+        {
+            var result = new PlayResult();
+            double speed = r.Speed > 0 ? r.Speed : 1;
             Native.timeBeginPeriod(1);
             try
             {
-                var sw = Stopwatch.StartNew();
-                double t = 0;
-                int total = 0;
-                foreach (var a in actions) total += a.TotalMs;
+                _sw = Stopwatch.StartNew();
+                Prepare(r, result);
+                if (result.Error != null) return;
+                Checkpoint();
+                WaitForModifiers();
+                double t = _sw.Elapsed.TotalMilliseconds;
+                long total = 0;
+                foreach (var a in r.Actions) total += a.TotalMs;
 
-                for (int rep = 1; repeat == 0 || rep <= repeat; rep++)
+                for (int rep = 1; r.Repeat == 0 || rep <= r.Repeat; rep++)
                 {
-                    for (int i = 0; i < actions.Count; i++)
+                    if (rep > 1)
                     {
-                        CheckCancel();
-                        var a = actions[i];
+                        // aspon kratka mezera, aby prazdne makro nezahltilo pocitac
+                        t += Math.Max(r.RepeatPause, total < 20 ? 20 : 0);
+                        WaitUntil(ref t);
+                    }
+                    if (r.Repeat != 1) Trace("průchod " + rep);
+                    _turning = false;
+                    _jumps.Clear();
+                    int i = 0;
+                    while (i < r.Actions.Count)
+                    {
+                        Checkpoint();
+                        result.Step = i;
                         var h = StepStarted;
                         if (h != null) h(rep, i);
-                        t += a.Delay / speed;
-                        WaitUntil(sw, t);
-                        Execute(a, sw, ref t, speed);
+                        int next = RunStep(i, ref t, speed);
+                        if (next <= i) Thread.Sleep(1); // smycka bez pauz nesmi zahltit pocitac
+                        i = next;
                     }
-                    if (total < 20) { t += 20; WaitUntil(sw, t); } // ochrana proti zahlceni
                 }
             }
             catch (OperationCanceledException)
             {
-                cancelled = true;
+                result.Outcome = PlayOutcome.Stopped;
+            }
+            catch (TimeoutReached ex)
+            {
+                result.Outcome = PlayOutcome.Timeout;
+                result.Error = ex.Message;
             }
             catch (Exception ex)
             {
                 App.Log("Chyba prehravani: " + ex);
-                cancelled = true;
+                result.Outcome = PlayOutcome.Failed;
+                result.Error = ex.Message;
             }
             finally
             {
                 ReleaseAll();
                 Native.timeEndPeriod(1);
+                _running = false;
                 var f = Finished;
-                if (f != null) f(cancelled);
+                if (f != null) f(result);
+            }
+        }
+
+        private void Trace(string line)
+        {
+            var h = Traced;
+            if (h != null) h(line);
+        }
+
+        private void Prepare(PlayRequest r, PlayResult result)
+        {
+            _steps = r.Actions;
+            _onlyIn = r.OnlyIn;
+            _watchers.Clear();
+            _patterns.Clear();
+            _nextWatch = 0;
+            int bad;
+            string problem = Labels.FirstProblem(r.Actions, out bad);
+            if (problem != null)
+            {
+                result.Outcome = PlayOutcome.Failed;
+                result.Error = problem;
+                result.Step = bad;
+                return;
+            }
+            foreach (var a in r.Actions)
+                if (a.Kind == ActionKind.WaitImage) _patterns[a] = ImagePattern.TryParse(a.Image);
+        }
+
+        /// <summary>Provede krok a vrati index dalsiho.</summary>
+        private int RunStep(int i, ref double t, double speed)
+        {
+            var a = _steps[i];
+            try
+            {
+                CheckRules();
+                t += (a.Delay + (a.DelayRandom > 0 ? _random.Next(a.DelayRandom + 1) : 0)) / speed;
+                WaitUntil(ref t);
+                string to = Execute(a, ref t, speed);
+                return to == null ? i + 1 : Labels.Find(_steps, to);
+            }
+            catch (RuleFired ex)
+            {
+                ReleaseAll();
+                _turning = false;
+                t = Now;
+                Trace("pravidlo na kroku " + (i + 1) + ": " + ex.Rule.Title.ToLower() + " " + ex.Rule.Detail);
+                return Labels.Find(_steps, ex.Rule.Then);
+            }
+        }
+
+        private double Now { get { return _sw.Elapsed.TotalMilliseconds; } }
+
+        /// <summary>Makro spustene zkratkou s Ctrl by jinak psalo "Ctrl + pismena".</summary>
+        private void WaitForModifiers()
+        {
+            while (_input.ModifiersHeld)
+            {
+                Checkpoint();
+                if (_sw.ElapsedMilliseconds > ModifierWaitMs)
+                {
+                    _input.ReleaseModifiers();
+                    return;
+                }
+                Thread.Sleep(10);
             }
         }
 
@@ -200,76 +277,189 @@ namespace Makra
             if (_cancel) throw new OperationCanceledException();
         }
 
-        private void WaitUntil(Stopwatch sw, double targetMs)
+        /// <summary>Vola se pred kazdou akci a behem cekani: zastaveni a pauza, kdyz je vepredu jine okno.</summary>
+        private void Checkpoint()
+        {
+            CheckCancel();
+            if (_onlyIn != null && !InFront()) WaitForWindow();
+        }
+
+        private bool InFront()
+        {
+            return string.Equals(_screen.FrontApp(), _onlyIn, StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>Pusti, co makro drzi, pocka na navrat okna a zase to stiskne. Cas mezitim stoji.</summary>
+        private void WaitForWindow()
+        {
+            _sw.Stop();
+            bool turning = _turning;
+            var keys = new List<KeyValuePair<int, HeldKey>>(_keysDown);
+            var buttons = (bool[])_buttonsDown.Clone();
+            ReleaseAll();
+            Trace("pauza, vepředu je jiné okno");
+            var h = Paused;
+            if (h != null) h(true);
+            var back = new Stopwatch();
+            while (!back.IsRunning || back.ElapsedMilliseconds < ReturnMs)
+            {
+                CheckCancel();
+                Thread.Sleep(PollMs);
+                if (!InFront()) back.Reset();
+                else back.Start();
+            }
+            foreach (var k in keys) Key(k.Key, k.Value.Scan, k.Value.Ext, true);
+            for (int b = 0; b < buttons.Length; b++)
+            {
+                if (!buttons[b]) continue;
+                _input.MoveExact(_lastX, _lastY);
+                Button(b, true);
+            }
+            _turning = turning;
+            Trace("okno je zpátky, pokračuji");
+            if (h != null) h(false);
+            _sw.Start();
+        }
+
+        /// <summary>Podiva se na hlidana pravidla, kdyz je cas. Splnene pravidlo prerusi, co se zrovna dela.</summary>
+        private void CheckRules()
+        {
+            if (_watchers.Count == 0 || Now < _nextWatch) return;
+            bool almost = false;
+            foreach (var w in _watchers)
+            {
+                bool? ok = Holds(w.Rule);
+                if (ok == false) w.Done = false;
+                if (ok != true || w.Done) { w.Hits = 0; continue; }
+                if (++w.Hits < 2) { almost = true; continue; }
+                w.Hits = 0;
+                w.Done = true;
+                throw new RuleFired { Rule = w.Rule };
+            }
+            _nextWatch = Now + (almost ? PollMs : WatchMs);
+        }
+
+        private void WaitUntil(ref double targetMs)
         {
             while (true)
             {
-                CheckCancel();
-                double rem = targetMs - sw.Elapsed.TotalMilliseconds;
-                if (rem <= 0) return;
+                Checkpoint();
+                // kontrola obrazovky chvili trva, tesne pred akci by ji zdrzela
+                if (targetMs - Now > 2 * PollMs) CheckRules();
+                double now = Now;
+                double rem = targetMs - now;
+                if (rem <= 0)
+                {
+                    if (-rem > MaxLagMs) targetMs = now;
+                    return;
+                }
                 if (rem > 3) Thread.Sleep((int)Math.Min(rem - 2, 30));
                 else if (rem > 1.2) Thread.Sleep(1);
                 else Thread.Yield();
             }
         }
 
-        private void Execute(MacroAction a, Stopwatch sw, ref double t, double speed)
+        /// <summary>Vrati znacku, na kterou se ma skocit, nebo null.</summary>
+        private string Execute(MacroAction a, ref double t, double speed)
         {
             switch (a.Kind)
             {
+                case ActionKind.Label:
+                    Trace("— " + a.Text);
+                    break;
+
+                case ActionKind.Jump:
+                    {
+                        int used;
+                        _jumps.TryGetValue(a, out used);
+                        if (a.Limit > 0 && used >= a.Limit)
+                        {
+                            Trace("skok na „" + a.Then + "“ už byl " + used + "×, pokračuji dál");
+                            break;
+                        }
+                        _jumps[a] = used + 1;
+                        Trace("skok na „" + a.Then + "“" + (used > 0 ? " (" + (used + 1) + ".)" : ""));
+                        return a.Then;
+                    }
+
+                case ActionKind.WaitColor:
+                case ActionKind.WaitNumber:
+                case ActionKind.WaitImage:
+                    if (a.Watch)
+                    {
+                        if (!_watchers.Exists(w => w.Rule == a)) _watchers.Add(new Watcher { Rule = a });
+                        break;
+                    }
+                    bool met = WaitFor(a);
+                    t = Now;
+                    return met ? a.Then : a.Else;
+
                 case ActionKind.Move:
                     if (a.Points != null)
                     {
                         foreach (var p in a.Points)
                         {
                             t += p.T / speed;
-                            WaitUntil(sw, t);
-                            MoveSmooth(p.X, p.Y);
+                            WaitUntil(ref t);
+                            _input.MoveSmooth(p.X, p.Y);
+                        }
+                    }
+                    break;
+
+                case ActionKind.Turn:
+                    _turning = true;
+                    if (a.Points != null)
+                    {
+                        foreach (var p in a.Points)
+                        {
+                            t += p.T / speed;
+                            WaitUntil(ref t);
+                            _input.MoveBy(p.X, p.Y);
                         }
                     }
                     break;
 
                 case ActionKind.Click:
-                    MoveExact(a.X, a.Y);
+                    Trace("klik " + a.X + ", " + a.Y);
+                    Place(a);
                     Button(a.Button, true);
                     t += a.Hold / speed;
-                    WaitUntil(sw, t);
+                    WaitUntil(ref t);
                     Button(a.Button, false);
                     break;
 
                 case ActionKind.MouseDown:
-                    MoveExact(a.X, a.Y);
+                    Place(a);
                     Button(a.Button, true);
                     break;
 
                 case ActionKind.MouseUp:
-                    MoveExact(a.X, a.Y);
+                    Place(a);
                     Button(a.Button, false);
                     break;
 
                 case ActionKind.Wheel:
                     {
-                        MoveExact(a.X, a.Y);
+                        Place(a);
                         int left = a.Delta;
                         int sign = Math.Sign(left);
                         if (sign == 0) break;
                         // velke otoceni posleme po jednotlivych "zubech"
                         while (Math.Abs(left) > 120)
                         {
-                            Wheel(sign * 120, a.Horizontal);
+                            _input.Wheel(sign * 120, a.Horizontal);
                             left -= sign * 120;
                             t += 15 / speed;
-                            WaitUntil(sw, t);
+                            WaitUntil(ref t);
                         }
-                        Wheel(left, a.Horizontal);
+                        _input.Wheel(left, a.Horizontal);
                     }
                     break;
 
                 case ActionKind.KeyPress:
                     ModsDown(a.Modifiers);
                     Key(a.Vk, a.Scan, a.Ext, true);
-                    t += a.Hold / speed;
-                    WaitUntil(sw, t);
+                    HoldKey(a, ref t, speed);
                     Key(a.Vk, a.Scan, a.Ext, false);
                     ModsUp(a.Modifiers);
                     break;
@@ -287,100 +477,130 @@ namespace Makra
                 case ActionKind.Text:
                     foreach (char ch in a.Text ?? "")
                     {
-                        CheckCancel();
+                        Checkpoint();
                         if (ch == '\r') continue;
                         if (ch == '\n') { TapVk(0x0D); }
                         else if (ch == '\t') { TapVk(0x09); }
-                        else UnicodeChar(ch);
-                        t += MacroAction.TextCharDelay / speed;
-                        WaitUntil(sw, t);
+                        else _input.Char(ch);
+                        t += a.EffectiveCharDelay / speed;
+                        WaitUntil(ref t);
                     }
                     break;
 
                 case ActionKind.Wait:
                     break;
             }
+            return null;
         }
 
-        // ------------------------------------------------------------------ SendInput
-
-        private static void Send(Native.INPUT[] inputs)
+        /// <summary>Najede na misto kroku. Pri otaceni kamery ne, hra by to vzala jako dalsi otoceni.</summary>
+        private void Place(MacroAction a)
         {
-            Native.SendInput((uint)inputs.Length, inputs, InputSize);
+            _lastX = a.X;
+            _lastY = a.Y;
+            if (!_turning) _input.MoveExact(a.X, a.Y);
         }
 
-        private static Native.INPUT MouseInput(int dx, int dy, uint data, uint flags)
+        /// <summary>Drzi klavesu a posila stejna opakovani, jaka pri nahravani posilaly Windows.</summary>
+        private void HoldKey(MacroAction a, ref double t, double speed)
         {
-            var i = new Native.INPUT();
-            i.type = Native.INPUT_MOUSE;
-            i.u.mi.dx = dx;
-            i.u.mi.dy = dy;
-            i.u.mi.mouseData = data;
-            i.u.mi.dwFlags = flags;
-            i.u.mi.dwExtraInfo = Native.MakraSignature;
-            return i;
+            double end = t + a.Hold / speed;
+            if (a.Repeats > 0)
+            {
+                double first = Math.Min(KeyRepeat.FirstMs, a.Hold / 2.0) / speed;
+                double gap = (a.Hold / speed - first) / a.Repeats;
+                t += first;
+                for (int i = 0; i < a.Repeats; i++)
+                {
+                    WaitUntil(ref t);
+                    Key(a.Vk, a.Scan, a.Ext, true);
+                    t += gap;
+                }
+                end = Math.Max(end, t);
+            }
+            t = end;
+            WaitUntil(ref t);
         }
 
-        private static Native.INPUT KeyInput(ushort vk, ushort scan, uint flags)
+        /// <summary>Plati podminka prave ted? null = z obrazovky to nejde poznat.</summary>
+        private bool? Holds(MacroAction a)
         {
-            var i = new Native.INPUT();
-            i.type = Native.INPUT_KEYBOARD;
-            i.u.ki.wVk = vk;
-            i.u.ki.wScan = scan;
-            i.u.ki.dwFlags = flags;
-            i.u.ki.dwExtraInfo = Native.MakraSignature;
-            return i;
+            switch (a.Kind)
+            {
+                case ActionKind.WaitNumber:
+                    {
+                        int? n = _screen.ReadNumber(a.X, a.Y, a.AreaWidth, a.AreaHeight);
+                        _seen = n.HasValue ? "na obrazovce je " + n.Value : "číslo se nepodařilo přečíst";
+                        if (n == null) return null;
+                        return a.Below ? n.Value <= a.Value : n.Value >= a.Value;
+                    }
+                case ActionKind.WaitImage:
+                    {
+                        double? s = _screen.Similarity(a.X, a.Y, a.AreaWidth, a.AreaHeight, _patterns[a]);
+                        _seen = s.HasValue ? "shoda je " + s.Value.ToString("0.0", CultureInfo.InvariantCulture) + " %" : "obrazovka nejde přečíst";
+                        if (s == null) return null;
+                        return s.Value >= a.Match != a.UntilGone;
+                    }
+                default:
+                    {
+                        bool? found = _screen.Contains(a.X, a.Y, a.AreaWidth, a.AreaHeight, a.Color, a.Tolerance);
+                        _seen = found == null ? "obrazovka nejde přečíst" : found.Value ? "barva tam je" : "barva tam není";
+                        if (found == null) return null;
+                        return found.Value != a.UntilGone;
+                    }
+            }
         }
 
-        /// <summary>Plynuly pohyb – skutecny vstup mysi (vidi ho i hry a kresleni).</summary>
-        private static void MoveSmooth(int x, int y)
+        /// <summary>true = podminka je splnena, false = vyprsel cas.</summary>
+        private bool WaitFor(MacroAction a)
         {
-            int vx = Native.GetSystemMetrics(Native.SM_XVIRTUALSCREEN);
-            int vy = Native.GetSystemMetrics(Native.SM_YVIRTUALSCREEN);
-            int vw = Math.Max(2, Native.GetSystemMetrics(Native.SM_CXVIRTUALSCREEN));
-            int vh = Math.Max(2, Native.GetSystemMetrics(Native.SM_CYVIRTUALSCREEN));
-            int nx = (int)Math.Round((x - vx) * 65535.0 / (vw - 1));
-            int ny = (int)Math.Round((y - vy) * 65535.0 / (vh - 1));
-            Send(new[] { MouseInput(nx, ny, 0,
-                Native.MOUSEEVENTF_MOVE | Native.MOUSEEVENTF_ABSOLUTE | Native.MOUSEEVENTF_VIRTUALDESK) });
+            double start = Now;
+            double deadline = a.Timeout > 0 ? start + a.Timeout : double.MaxValue;
+            // behem zmeny cisla muze byt na jednom snimku stara i nova cislice, proto dve cteni po sobe
+            int need = a.Kind == ActionKind.WaitNumber ? 2 : 1;
+            int hits = 0;
+            while (true)
+            {
+                Checkpoint();
+                CheckRules();
+                hits = Holds(a) == true ? hits + 1 : 0;
+                if (hits >= need)
+                {
+                    Trace(a.Title.ToLower() + ConditionText(a) + ": ano po " + Fmt.Ms((long)(Now - start)) + ", " + _seen);
+                    return true;
+                }
+                double left = deadline - Now;
+                if (hits == 0 && left <= 0)
+                {
+                    Trace(a.Title.ToLower() + ConditionText(a) + ": ne do " + Fmt.Ms(a.Timeout) + ", " + _seen);
+                    if (a.StopOnTimeout && a.Else == null) throw new TimeoutReached(_seen);
+                    return false;
+                }
+                Thread.Sleep((int)Math.Ceiling(Math.Min(PollMs, Math.Max(1, left))));
+            }
         }
 
-        /// <summary>Presne umisteni pred klikem (na pixel).</summary>
-        private static void MoveExact(int x, int y)
+        private static string ConditionText(MacroAction a)
         {
-            Native.POINT p;
-            if (Native.GetCursorPos(out p) && p.X == x && p.Y == y) return;
-            MoveSmooth(x, y);
-            Native.SetCursorPos(x, y);
+            string note = string.IsNullOrEmpty(a.Note) ? "" : " [" + a.Note + "]";
+            return a.Kind == ActionKind.WaitNumber ? " " + a.NumberText + note : note;
         }
+
+        // ------------------------------------------------------------------ co je prave stisknute
 
         private void Button(int b, bool down)
         {
-            uint flags, data = 0;
-            switch (b)
-            {
-                case 1: flags = down ? Native.MOUSEEVENTF_RIGHTDOWN : Native.MOUSEEVENTF_RIGHTUP; break;
-                case 2: flags = down ? Native.MOUSEEVENTF_MIDDLEDOWN : Native.MOUSEEVENTF_MIDDLEUP; break;
-                case 3: flags = down ? Native.MOUSEEVENTF_XDOWN : Native.MOUSEEVENTF_XUP; data = 1; break;
-                case 4: flags = down ? Native.MOUSEEVENTF_XDOWN : Native.MOUSEEVENTF_XUP; data = 2; break;
-                default: b = 0; flags = down ? Native.MOUSEEVENTF_LEFTDOWN : Native.MOUSEEVENTF_LEFTUP; break;
-            }
-            Send(new[] { MouseInput(0, 0, data, flags) });
+            if (b < 0 || b >= _buttonsDown.Length) b = 0;
+            _input.Button(b, down);
             _buttonsDown[b] = down;
-        }
-
-        private static void Wheel(int delta, bool horizontal)
-        {
-            Send(new[] { MouseInput(0, 0, unchecked((uint)delta),
-                horizontal ? Native.MOUSEEVENTF_HWHEEL : Native.MOUSEEVENTF_WHEEL) });
+            if (b == 1 && !down) _turning = false;
         }
 
         private void Key(int vk, int scan, bool ext, bool down)
         {
-            if (scan == 0) scan = KeyNames.ScanFor(vk);
-            uint flags = (ext ? Native.KEYEVENTF_EXTENDEDKEY : 0) | (down ? 0 : Native.KEYEVENTF_KEYUP);
-            Send(new[] { KeyInput((ushort)vk, (ushort)scan, flags) });
-            if (down) _keysDown.Add(vk); else _keysDown.Remove(vk);
+            _input.Key(vk, scan, ext, down);
+            if (down) _keysDown[vk] = new HeldKey { Scan = scan, Ext = ext };
+            else _keysDown.Remove(vk);
         }
 
         private void TapVk(int vk)
@@ -388,15 +608,6 @@ namespace Makra
             bool ext = KeyNames.IsExtended(vk);
             Key(vk, 0, ext, true);
             Key(vk, 0, ext, false);
-        }
-
-        private static void UnicodeChar(char ch)
-        {
-            Send(new[]
-            {
-                KeyInput(0, ch, Native.KEYEVENTF_UNICODE),
-                KeyInput(0, ch, Native.KEYEVENTF_UNICODE | Native.KEYEVENTF_KEYUP)
-            });
         }
 
         private static readonly int[] ModVks = { 0xA2, 0xA0, 0xA4, 0x5B }; // LCtrl, LShift, LAlt, LWin
@@ -419,9 +630,8 @@ namespace Makra
         {
             try
             {
-                foreach (int vk in new List<int>(_keysDown))
-                    Key(vk, 0, KeyNames.IsExtended(vk), false);
-                _keysDown.Clear();
+                foreach (var k in new List<KeyValuePair<int, HeldKey>>(_keysDown))
+                    Key(k.Key, k.Value.Scan, k.Value.Ext, false);
                 for (int b = 0; b < _buttonsDown.Length; b++)
                     if (_buttonsDown[b]) Button(b, false);
             }

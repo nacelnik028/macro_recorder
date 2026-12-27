@@ -120,7 +120,8 @@
                     <Border x:Name="bd" CornerRadius="6" Background="{DynamicResource InputBg}"
                             BorderBrush="{DynamicResource Stroke}" BorderThickness="1" SnapsToDevicePixels="True">
                         <Grid>
-                            <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" Focusable="False"
+                            <!-- Padding si TextBox predava sam, s Margin by se pocital dvakrat -->
+                            <ScrollViewer x:Name="PART_ContentHost" Focusable="False"
                                           VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
                                           HorizontalScrollBarVisibility="Hidden"
                                           VerticalScrollBarVisibility="{TemplateBinding ScrollViewer.VerticalScrollBarVisibility}" />

@@ -64,6 +64,12 @@ namespace Makra
             public POINT pt;
         }
 
+        [StructLayout(LayoutKind.Sequential)]
+        public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr MonitorFromRect(ref RECT r, uint flags);
+
         public delegate IntPtr LowLevelProc(int nCode, IntPtr wParam, IntPtr lParam);
 
         [DllImport("user32.dll", SetLastError = true)]
@@ -92,6 +98,64 @@ namespace Makra
 
         [DllImport("user32.dll")]
         public static extern IntPtr DispatchMessage(ref MSG msg);
+
+        // ---- Raw Input ----
+        public const uint WM_INPUT = 0x00FF;
+        public const uint RID_INPUT = 0x10000003;
+        public const uint RIDEV_REMOVE = 0x00000001;
+        public const uint RIDEV_INPUTSINK = 0x00000100;
+        public const uint RIM_TYPEMOUSE = 0;
+        public const ushort MOUSE_MOVE_ABSOLUTE = 0x01;
+        public static readonly IntPtr HWND_MESSAGE = new IntPtr(-3);
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct RAWINPUTDEVICE
+        {
+            public ushort usUsagePage;
+            public ushort usUsage;
+            public uint dwFlags;
+            public IntPtr hwndTarget;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct RAWINPUTHEADER
+        {
+            public uint dwType;
+            public uint dwSize;
+            public IntPtr hDevice;
+            public IntPtr wParam;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct RAWMOUSE
+        {
+            public ushort usFlags;
+            public uint ulButtons;
+            public uint ulRawButtons;
+            public int lLastX;
+            public int lLastY;
+            public uint ulExtraInformation;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct RAWINPUT
+        {
+            public RAWINPUTHEADER header;
+            public RAWMOUSE mouse;
+        }
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool RegisterRawInputDevices(RAWINPUTDEVICE[] devices, uint count, uint size);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern uint GetRawInputData(IntPtr raw, uint command, out RAWINPUT data, ref uint size, uint headerSize);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern IntPtr CreateWindowEx(uint exStyle, string className, string title, uint style,
+            int x, int y, int w, int h, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param);
+
+        [DllImport("user32.dll")]
+        public static extern bool DestroyWindow(IntPtr hwnd);
 
         // ---- SendInput ----
         [StructLayout(LayoutKind.Sequential)]
@@ -187,6 +251,27 @@ namespace Makra
         [DllImport("user32.dll")]
         public static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
 
+        public delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        public static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        public static extern bool IsWindowVisible(IntPtr hwnd);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int size);
+
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmGetWindowAttribute(IntPtr hwnd, int attribute, out int value, int size);
+
+        /// <summary>Okno, ktere Windows jen drzi na pozadi (uspane aplikace), i kdyz se tvari jako viditelne.</summary>
+        public static bool IsCloaked(IntPtr hwnd)
+        {
+            int cloaked;
+            return DwmGetWindowAttribute(hwnd, 14, out cloaked, sizeof(int)) == 0 && cloaked != 0;
+        }
+
         [DllImport("user32.dll")]
         public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
 
@@ -195,6 +280,38 @@ namespace Makra
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         public static extern int GetKeyNameText(int lParam, StringBuilder sb, int size);
+
+        // ---- rozlozeni klavesnice ----
+        [DllImport("user32.dll")]
+        public static extern uint MapVirtualKeyEx(uint code, uint mapType, IntPtr layout);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern int ToUnicodeEx(uint vk, uint scan, byte[] state, StringBuilder buf, int size, uint flags, IntPtr layout);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetKeyboardLayout(uint threadId);
+
+        [DllImport("user32.dll")]
+        private static extern int GetKeyboardLayoutList(int count, IntPtr[] list);
+
+        /// <summary>Rozlozeni daneho jazyka, pokud ho uzivatel ma nainstalovane.</summary>
+        public static IntPtr InstalledLayout(int language)
+        {
+            var list = new IntPtr[64];
+            int n = GetKeyboardLayoutList(list.Length, list);
+            for (int i = 0; i < n; i++)
+                if (((long)list[i] & 0xFFFF) == language) return list[i];
+            return IntPtr.Zero;
+        }
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll")]
+        public static extern short GetKeyState(int vk);
+
+        [DllImport("user32.dll")]
+        public static extern short GetAsyncKeyState(int vk);
 
         [DllImport("winmm.dll")]
         public static extern uint timeBeginPeriod(uint period);
@@ -206,6 +323,7 @@ namespace Makra
         public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
 
         public const int GWL_EXSTYLE = -20;
+        public const int WS_EX_TOPMOST = 0x08;
         public const int WS_EX_TRANSPARENT = 0x20;
         public const int WS_EX_TOOLWINDOW = 0x80;
         public const int WS_EX_NOACTIVATE = 0x08000000;
@@ -215,6 +333,33 @@ namespace Makra
 
         [DllImport("user32.dll")]
         public static extern int SetWindowLong(IntPtr hwnd, int index, int value);
+
+        /// <summary>Okno, ktere nekrade fokus a kliky pousti skrz.</summary>
+        public static void MakeClickThrough(IntPtr hwnd)
+        {
+            SetWindowLong(hwnd, GWL_EXSTYLE,
+                GetWindowLong(hwnd, GWL_EXSTYLE) | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
+        }
+
+        /// <summary>Okno je videt, ale nezachyti se pri cteni barev z obrazovky (Windows 10 2004+).</summary>
+        public const uint WDA_EXCLUDEFROMCAPTURE = 0x11;
+
+        [DllImport("user32.dll")]
+        public static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint affinity);
+
+        public const uint SWP_NOSIZE = 0x0001;
+        public const uint SWP_NOMOVE = 0x0002;
+        public const uint SWP_NOACTIVATE = 0x0010;
+        public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+
+        [DllImport("user32.dll")]
+        public static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int w, int h, uint flags);
+
+        [DllImport("user32.dll")]
+        public static extern bool AllowSetForegroundWindow(int pid);
+
+        public const int SW_SHOWNOACTIVATE = 4;
+        public const int SW_SHOWMINNOACTIVE = 7;
 
         [DllImport("user32.dll")]
         public static extern bool ShowWindow(IntPtr hwnd, int cmd);

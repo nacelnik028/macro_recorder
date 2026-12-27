@@ -64,9 +64,9 @@ namespace Makra
             SourceInitialized += (s, e) =>
             {
                 IntPtr hwnd = new WindowInteropHelper(this).Handle;
-                int ex = Native.GetWindowLong(hwnd, Native.GWL_EXSTYLE);
-                Native.SetWindowLong(hwnd, Native.GWL_EXSTYLE,
-                    ex | Native.WS_EX_TRANSPARENT | Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE);
+                Native.MakeClickThrough(hwnd);
+                // stitek nesmi ovlivnit cekani na barvu, kdyz hlidane misto prekryva
+                Native.SetWindowDisplayAffinity(hwnd, Native.WDA_EXCLUDEFROMCAPTURE);
             };
             SizeChanged += (s, e) => Reposition();
         }

@@ -1,48 +1,60 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Diagnostics;
-using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Windows;
-using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
+using System.Windows.Data;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 
 namespace Makra
 {
+    /// <summary>
+    /// Hlavni okno. Tady je okno samotne, zkratky, nahravani a prehravani.
+    /// Seznam maker je v MainWindow.Macros.cs, uprava kroku v MainWindow.Steps.cs.
+    /// </summary>
     public partial class MainWindow : Window
     {
         private enum Mode { Idle, Recording, Playing }
 
         private readonly ObservableCollection<Macro> _macros = new ObservableCollection<Macro>();
+        private readonly ICollectionView _macroView;
+        private readonly HashSet<Macro> _unsaved = new HashSet<Macro>();
         private ObservableCollection<MacroAction> _steps = new ObservableCollection<MacroAction>();
-        private readonly Stack<List<MacroAction>> _undo = new Stack<List<MacroAction>>();
+        private readonly History _history = new History();
         private readonly AppSettings _settings;
         private readonly InputHooks _hooks;
-        private readonly Player _player = new Player();
+        private readonly Player _player = new Player(new SystemInput(), new ScreenColor());
         private readonly DispatcherTimer _recTimer;
         private Overlay _overlay;
+        private TrayIcon _tray;
 
         private Macro _current;
         private Macro _playingMacro;
+        private List<MacroAction> _playingSteps;
         private Macro _appendTarget;
         private MacroAction _currentStep;
         private Mode _mode = Mode.Idle;
         private bool _loading;
+        private bool _exiting;
         private bool _hidWindow;
+        private bool _wasInFront;
         private WindowState _stateBeforeHide = WindowState.Normal;
-        private DateTime _recStart;
+        private readonly Stopwatch _recClock = new Stopwatch();
         private int _modalDepth;
         private int _lastStepTick;
-        private int _playRepeat;
+        private PlayLog _playLog;
+        private Action _statusAction, _noticeAction;
 
-        private Action<bool, int, int> _captureDone;
-        private WindowState _stateBeforeCapture;
+        public MainWindow() : this(true) { }
 
-        public MainWindow()
+        /// <param name="globalInput">false = nezachytavat mys a klavesnici (testy).</param>
+        internal MainWindow(bool globalInput)
         {
             InitializeComponent();
 
@@ -54,39 +66,58 @@ namespace Makra
             RecordMovesCheck.IsChecked = _settings.RecordMoves;
             _loading = false;
 
-            foreach (var m in Storage.LoadAll()) _macros.Add(m);
-            MacroList.ItemsSource = _macros;
+            var loaded = Storage.LoadAll();
+            foreach (var m in loaded.Macros) _macros.Add(m);
+            _macroView = CollectionViewSource.GetDefaultView(_macros);
+            _macroView.Filter = o => Search.Matches(((Macro)o).Name, SearchBox.Text);
+            MacroList.ItemsSource = _macroView;
             StepList.ItemsSource = _steps;
 
             _hooks = new InputHooks(Dispatcher);
             _hooks.HotkeyPressed += OnHotkey;
             _hooks.PointCaptured += (x, y) => FinishCapture(true, x, y);
-            _hooks.CaptureCancelled += () => FinishCapture(false, 0, 0);
-            _hooks.Start();
+            _hooks.RegionChanged += OnRegionChanged;
+            _hooks.RegionCaptured += FinishRegion;
+            _hooks.CaptureCancelled += CancelCapture;
+            if (globalInput) _hooks.Start();
+
+            OnlyInBtn.EmptyText = "Kdekoli";
+            OnlyInBtn.Choices = OnlyInChoices;
+            OnlyInBtn.Picked += SetOnlyIn;
 
             _player.StepStarted += OnPlayerStep;
-            _player.Finished += cancelled => Dispatcher.BeginInvoke(new Action(() => OnPlaybackFinished(cancelled)));
+            _player.Traced += line => { var log = _playLog; if (log != null) log.Line(line); };
+            _player.Paused += paused => Dispatcher.BeginInvoke(new Action(() => ShowPlayerPaused(paused)));
+            _player.Finished += r => Dispatcher.BeginInvoke(new Action(() => OnPlaybackFinished(r)));
 
             _recTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
             _recTimer.Tick += (s, e) => UpdateRecordingStatus();
 
             SourceInitialized += (s, e) => Theme.StyleWindow(this);
-            Theme.Changed += () => Theme.StyleWindow(this);
+            Theme.Changed += OnThemeChanged;
             Closing += OnClosing;
+            Closed += OnClosed;
             KeyDown += Window_KeyDown;
 
             if (_macros.Count > 0) MacroList.SelectedIndex = 0;
             else ShowMacro(null);
             UpdateMacroCount();
-            SetStatus("Připraveno. Klávesa F9 spustí nahrávání.");
+            UpdateHotkeys();
+            UpdateTray();
+            SetStatus(_settings.HotkeysEnabled
+                ? "Připraveno. Klávesa " + _settings.RecordKey + " spustí nahrávání."
+                : "Připraveno.");
+            ReportLoadProblems(loaded);
         }
 
         // ================================================================ okno
 
+        private void OnThemeChanged() { Theme.StyleWindow(this); }
+
         private void ApplyWindowPlacement()
         {
             Width = Math.Max(MinWidth, _settings.Width > 0 ? _settings.Width : 1040);
-            Height = Math.Max(MinHeight, _settings.Height > 0 ? _settings.Height : 680);
+            Height = Math.Max(MinHeight, _settings.Height > 0 ? _settings.Height : 700);
             if (_settings.HasPosition)
             {
                 double l = _settings.Left, t = _settings.Top;
@@ -104,11 +135,28 @@ namespace Makra
             if (_settings.Maximized) WindowState = WindowState.Maximized;
         }
 
-        private void OnClosing(object sender, System.ComponentModel.CancelEventArgs e)
+        private void OnClosing(object sender, CancelEventArgs e)
         {
+            if (_tray != null && !_exiting)
+            {
+                e.Cancel = true;
+                HideToTray();
+                return;
+            }
+
             if (_mode == Mode.Recording) StopRecording(true);
-            if (_mode == Mode.Playing) _player.Stop();
+            // pocka, az prehravac pusti vsechny klavesy – jinak by zustaly "zmacknute" i po ukonceni
+            if (!_player.StopAndWait(2000)) App.Log("Prehravac se pri ukonceni nezastavil vcas.");
             CommitName();
+
+            RetryUnsaved();
+            if (_unsaved.Count > 0 && !Ask("Tato makra se nepodařilo uložit:\n\n" + string.Join("\n", _unsaved.Select(m => "• " + m.Name)) +
+                                           "\n\nZavřít Makra i tak? Neuložené změny se ztratí.", "Neuložená makra"))
+            {
+                e.Cancel = true;
+                _exiting = false;
+                return;
+            }
 
             Rect b = (WindowState == WindowState.Normal) ? new Rect(Left, Top, Width, Height) : RestoreBounds;
             if (!b.IsEmpty)
@@ -121,9 +169,15 @@ namespace Makra
             }
             _settings.Maximized = WindowState == WindowState.Maximized;
             Storage.SaveSettings(_settings);
+        }
 
+        private void OnClosed(object sender, EventArgs e)
+        {
+            Theme.Changed -= OnThemeChanged;
             _hooks.Dispose();
             if (_overlay != null) _overlay.Close();
+            if (_tray != null) _tray.Dispose();
+            _tray = null;
         }
 
         private Overlay OverlayWin
@@ -137,23 +191,80 @@ namespace Makra
 
         private void HideMain()
         {
-            if (WindowState == WindowState.Minimized) return;
+            if (!IsVisible || WindowState == WindowState.Minimized) return;
             _stateBeforeHide = WindowState;
             _hidWindow = true;
-            WindowState = WindowState.Minimized;
+            IntPtr hwnd = new WindowInteropHelper(this).Handle;
+            _wasInFront = Native.GetForegroundWindow() == hwnd;
+            // obycejna minimalizace prepne na jine okno, i kdyz nase vepredu nebylo – makro by pak psalo jinam
+            if (_wasInFront) WindowState = WindowState.Minimized;
+            else Native.ShowWindow(hwnd, Native.SW_SHOWMINNOACTIVE);
         }
 
-        private void RestoreMain()
+        /// <param name="toFront">false = kdo pracoval v jinem programu, zustane v nem.</param>
+        private void RestoreMain(bool toFront)
         {
             if (!_hidWindow) return;
             _hidWindow = false;
-            WindowState = _stateBeforeHide;
-            Activate();
+            IntPtr front = Native.GetForegroundWindow();
+            if (toFront || _wasInFront || front == IntPtr.Zero)
+            {
+                WindowState = _stateBeforeHide;
+                if (IsVisible) Activate();
+                return;
+            }
+            IntPtr hwnd = new WindowInteropHelper(this).Handle;
+            Native.ShowWindow(hwnd, Native.SW_SHOWNOACTIVATE);
+            if (_stateBeforeHide == WindowState.Maximized && WindowState != WindowState.Maximized)
+            {
+                WindowState = WindowState.Maximized;
+                Native.SetForegroundWindow(front);
+            }
+            // zpatky pod okno, ve kterem uzivatel pracuje; za okno "vzdy navrchu" se radit nesmi, stalo by se takovym taky
+            if ((Native.GetWindowLong(front, Native.GWL_EXSTYLE) & Native.WS_EX_TOPMOST) == 0)
+                Native.SetWindowPos(hwnd, front, 0, 0, 0, 0, Native.SWP_NOACTIVATE | Native.SWP_NOMOVE | Native.SWP_NOSIZE);
         }
 
-        private void SetStatus(string text)
+        /// <summary>Kratka zprava dole v okne, pripadne s tlacitkem (treba Vratit).</summary>
+        private void SetStatus(string text, string actionLabel = null, Action action = null)
         {
             StatusText.Text = text;
+            StatusText.ToolTip = text.Length > 60 ? text : null; // dlouha zprava se do radku nemusi vejit
+            _statusAction = action;
+            StatusBtn.Content = actionLabel;
+            StatusBtn.Visibility = action == null ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        private void StatusAction_Click(object sender, RoutedEventArgs e)
+        {
+            var a = _statusAction;
+            SetStatus("");
+            if (a != null) a();
+        }
+
+        /// <summary>Vyrazne oznameni, ktere zustane, dokud ho uzivatel nezavre.</summary>
+        private void ShowNotice(string text, string actionLabel = null, Action action = null)
+        {
+            NoticeText.Text = text;
+            _noticeAction = action;
+            NoticeBtn.Content = actionLabel;
+            NoticeBtn.Visibility = action == null ? Visibility.Collapsed : Visibility.Visible;
+            NoticeBar.Visibility = Visibility.Visible;
+        }
+
+        private void HideNotice()
+        {
+            _noticeAction = null;
+            NoticeBar.Visibility = Visibility.Collapsed;
+        }
+
+        private void NoticeClose_Click(object sender, RoutedEventArgs e) { HideNotice(); }
+
+        private void NoticeAction_Click(object sender, RoutedEventArgs e)
+        {
+            var a = _noticeAction;
+            HideNotice();
+            if (a != null) a();
         }
 
         private Color ResColor(string key)
@@ -162,37 +273,188 @@ namespace Makra
             return o is Color ? (Color)o : Colors.DodgerBlue;
         }
 
+        /// <summary>Dokud je otevreny dialog, globalni zkratky nic nespousti.</summary>
+        private T Modal<T>(Func<T> show)
+        {
+            _modalDepth++;
+            _hooks.Engine.Suspended = true;
+            try
+            {
+                return show();
+            }
+            finally
+            {
+                _modalDepth--;
+                if (_modalDepth == 0) _hooks.Engine.Suspended = false;
+            }
+        }
+
+        private bool? ShowModal(Window dlg)
+        {
+            dlg.Owner = this;
+            return Modal(() => dlg.ShowDialog());
+        }
+
+        private bool Ask(string text, string title)
+        {
+            return Modal(() => IsVisible
+                ? MessageBox.Show(this, text, title, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No)
+                : MessageBox.Show(text, title, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No)) == MessageBoxResult.Yes;
+        }
+
+        internal static void OpenFolder(string path)
+        {
+            Directory.CreateDirectory(path);
+            Process.Start("explorer.exe", "\"" + path + "\"");
+        }
+
+        // ================================================================ ikona u hodin
+
+        private void UpdateTray()
+        {
+            if (_settings.CloseToTray == (_tray != null)) return;
+            if (!_settings.CloseToTray)
+            {
+                _tray.Dispose();
+                _tray = null;
+                return;
+            }
+            _tray = new TrayIcon();
+            _tray.OpenRequested += ShowFromTray;
+            _tray.RecordRequested += ToggleRecording;
+            _tray.PlayRequested += TogglePlayback;
+            _tray.HotkeysToggled += () =>
+            {
+                _settings.HotkeysEnabled = !_settings.HotkeysEnabled;
+                Storage.SaveSettings(_settings);
+                UpdateHotkeys();
+            };
+            _tray.ExitRequested += ExitApp;
+            _tray.MenuOpening += () => _tray.SetMenu(
+                _mode == Mode.Recording ? "Zastavit nahrávání" : "Nahrát nové makro",
+                _mode != Mode.Playing && _modalDepth == 0,
+                _mode == Mode.Playing ? "Zastavit přehrávání" : _current == null ? "Přehrát" : "Přehrát „" + _current.Name + "“",
+                _mode == Mode.Playing || (_mode == Mode.Idle && _modalDepth == 0 && _current != null && _current.Actions.Count > 0),
+                _settings.HotkeysEnabled);
+        }
+
+        private void HideToTray()
+        {
+            Hide();
+            _hidWindow = false;
+            if (_settings.TrayHintShown) return;
+            _settings.TrayHintShown = true;
+            Storage.SaveSettings(_settings);
+            _tray.Notify("Makra běží dál", "Zkratky fungují. Úplně je ukončíš pravým tlačítkem na ikoně.");
+        }
+
+        /// <summary>Ukaze okno, at je schovane u hodin, nebo minimalizovane.</summary>
+        public void ShowFromTray()
+        {
+            if (!IsVisible) Show();
+            if (WindowState == WindowState.Minimized && _mode == Mode.Idle && _captureDone == null && _regionDone == null)
+                WindowState = WindowState.Normal;
+            Activate();
+        }
+
+        /// <summary>Pristi zavreni okna aplikaci opravdu ukonci (treba pri vypinani Windows).</summary>
+        public void AllowExit() { _exiting = true; }
+
+        private void ExitApp()
+        {
+            if (_modalDepth > 0) { ShowFromTray(); return; }
+            _exiting = true;
+            Close();
+        }
+
         // ================================================================ zkratky
 
-        private void OnHotkey(Hotkey k)
+        /// <summary>Preda zkratky hookum a prepise vsechny popisky, ktere je zminuji.</summary>
+        private void UpdateHotkeys()
         {
-            if (_modalDepth > 0 || _captureDone != null) return;
-            switch (k)
+            var list = new List<HotkeyBinding>
             {
-                case Hotkey.Record:
-                    if (_mode == Mode.Idle) StartRecording(null);
-                    else if (_mode == Mode.Recording) StopRecording(false);
-                    break;
-                case Hotkey.Play:
-                    if (_mode == Mode.Idle) StartPlayback();
-                    else if (_mode == Mode.Playing) _player.Stop();
-                    break;
-                case Hotkey.Stop:
-                    if (_mode == Mode.Playing) _player.Stop();
+                new HotkeyBinding(HotkeyKind.Stop, _settings.StopKey),
+                new HotkeyBinding(HotkeyKind.Record, _settings.RecordKey),
+                new HotkeyBinding(HotkeyKind.Play, _settings.PlayKey)
+            };
+            foreach (var m in _macros)
+                if (m.Hotkey != null) list.Add(new HotkeyBinding(HotkeyKind.Macro, m.Hotkey, m.Id));
+            _hooks.Engine.SetBindings(list);
+            _hooks.Engine.Enabled = _settings.HotkeysEnabled;
+
+            string rec = _settings.RecordKey.ToString(), play = _settings.PlayKey.ToString(), stop = _settings.StopKey.ToString();
+            RecordKeyLabel.Text = StatusRecordKey.Text = WelcomeRecordKey.Text = rec;
+            StatusPlayKey.Text = WelcomePlayKey.Text = play;
+            StatusStopKey.Text = WelcomeStopKey.Text = stop;
+            PlayBtnKey.Text = _mode == Mode.Playing ? stop : play;
+            WelcomeText.Text = "Stiskni " + rec + ", udělej, co potřebuješ (pohyby myši, kliky, psaní), a pak znovu " + rec +
+                               ". Makro se uloží a přehraješ ho klávesou " + play + ". Každý krok můžeš potom upravit. " +
+                               "Pozor na hesla: co při nahrávání napíšeš, uloží se čitelně.";
+            HotkeysPanel.Visibility = _settings.HotkeysEnabled ? Visibility.Visible : Visibility.Collapsed;
+            HotkeysOffText.Visibility = _settings.HotkeysEnabled ? Visibility.Collapsed : Visibility.Visible;
+            UpdateMacroCount();
+        }
+
+        private void OnHotkey(HotkeyBinding b)
+        {
+            if (_modalDepth > 0 || _captureDone != null || _regionDone != null) return;
+            switch (b.Kind)
+            {
+                case HotkeyKind.Record: ToggleRecording(); break;
+                case HotkeyKind.Play: TogglePlayback(); break;
+                case HotkeyKind.Stop: if (_mode == Mode.Playing) _player.Stop(); break;
+                case HotkeyKind.Macro:
+                    var m = _macros.FirstOrDefault(x => x.Id == b.MacroId);
+                    if (_mode == Mode.Idle && m != null) StartPlayback(m);
                     break;
             }
         }
 
         private void Window_KeyDown(object sender, KeyEventArgs e)
         {
-            if (e.Key == Key.Z && Keyboard.Modifiers == ModifierKeys.Control && _mode == Mode.Idle)
+            if (_mode != Mode.Idle) return;
+            var mods = Keyboard.Modifiers;
+            if (mods == ModifierKeys.Control && e.Key == Key.F)
             {
-                Undo();
+                SearchBox.Focus();
+                SearchBox.SelectAll();
                 e.Handled = true;
+                return;
             }
+            // v textovem poli patri Ctrl+Z, Ctrl+C a dalsi jemu
+            if (Keyboard.FocusedElement is System.Windows.Controls.TextBox) return;
+            bool redo = (mods == ModifierKeys.Control && e.Key == Key.Y) ||
+                        (mods == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.Z);
+            if (redo) Redo();
+            else if (mods != ModifierKeys.Control) return;
+            else if (e.Key == Key.Z) Undo();
+            else if (e.Key == Key.C) CopySteps();
+            else if (e.Key == Key.X) CutSteps();
+            else if (e.Key == Key.V) PasteSteps();
+            else return;
+            e.Handled = true;
+        }
+
+        private void Settings_Click(object sender, RoutedEventArgs e)
+        {
+            if (_mode != Mode.Idle) return;
+            CommitName();
+            var dlg = new SettingsDialog(_settings, MacroUsing);
+            if (ShowModal(dlg) != true) return;
+            Storage.SaveSettings(_settings);
+            UpdateHotkeys();
+            UpdateTray();
+            SetStatus("Nastavení je uložené.");
         }
 
         // ================================================================ nahravani
+
+        private void ToggleRecording()
+        {
+            if (_mode == Mode.Idle) StartRecording(null);
+            else if (_mode == Mode.Recording) StopRecording(false);
+        }
 
         private void Record_Click(object sender, RoutedEventArgs e)
         {
@@ -210,14 +472,14 @@ namespace Makra
             CommitName();
             _appendTarget = appendTo;
             _mode = Mode.Recording;
-            _recStart = DateTime.Now;
+            _recClock.Restart();
             _hooks.StartRecording(_settings.RecordMoves);
 
             RecordBtnText.Text = "Zastavit nahrávání";
-            RecordBtn.Tag = "";
+            RecordBtn.Tag = "\uE71A";
             SetBusyUi(true);
 
-            OverlayWin.ShowState("Nahrávám", "F9 = zastavit", ResColor("Record"), true);
+            OverlayWin.ShowState("Nahrávám", _settings.RecordKey + " = zastavit", ResColor("Record"), true);
             if (_settings.HideWindow) HideMain();
             _recTimer.Start();
             UpdateRecordingStatus();
@@ -227,11 +489,11 @@ namespace Makra
         {
             if (_mode != Mode.Recording) return;
             int n = _hooks.RecordedActionCount;
-            var el = DateTime.Now - _recStart;
+            var el = _recClock.Elapsed;
             string time = ((int)el.TotalMinutes) + ":" + el.Seconds.ToString("00");
             string text = "Nahrávám   " + time + "   ·   " + n + " " + Fmt.Plural(n, "akce", "akce", "akcí");
             OverlayWin.SetText(text);
-            SetStatus(text + "  –  zastavíš klávesou F9");
+            SetStatus(text + "  –  zastavíš klávesou " + _settings.RecordKey);
         }
 
         private void StopRecording(bool byButton)
@@ -241,51 +503,51 @@ namespace Makra
             if (_overlay != null) _overlay.Hide();
             _mode = Mode.Idle;
             RecordBtnText.Text = "Nahrát nové makro";
-            RecordBtn.Tag = "";
+            RecordBtn.Tag = "\uE7C8";
             SetBusyUi(false);
-            RestoreMain();
+            RestoreMain(true);
 
-            var actions = Recorder.Compact(raw, byButton);
+            var target = _appendTarget;
+            _appendTarget = null;
+            AddRecording(Recorder.Compact(raw, byButton, _settings.MergeTyping, new KeyboardCharMap()), target);
+        }
+
+        /// <summary>Ulozi nahrane kroky jako nove makro, nebo je prida na konec existujiciho.</summary>
+        internal void AddRecording(List<MacroAction> actions, Macro target)
+        {
             if (actions.Count == 0)
             {
-                SetStatus("Nic se nenahrálo. Zkus to znovu – F9 spustí nahrávání.");
+                SetStatus("Nic se nenahrálo. Zkus to znovu – nahrávání spustí " + _settings.RecordKey + ".");
                 return;
             }
+            string count = actions.Count + " " + Fmt.Plural(actions.Count, "krok", "kroky", "kroků");
+            string warning = actions.Any(a => a.Kind == ActionKind.Text) ? " Hesla v textu jsou uložená čitelně." : "";
 
-            if (_appendTarget != null)
+            if (target != null)
             {
-                var m = _appendTarget;
-                _appendTarget = null;
                 actions[0].Delay = 300;
-                if (m == _current) PushUndo();
-                m.Actions.AddRange(actions);
-                Storage.Save(m);
-                m.Refresh();
-                if (m == _current)
+                if (target == _current) PushUndo();
+                int first = target.Actions.Count;
+                target.Actions.AddRange(actions);
+                SaveMacro(target);
+                if (target == _current)
                 {
-                    int first = _steps.Count;
-                    ShowMacro(m, true);
-                    if (first < _steps.Count)
-                    {
-                        StepList.SelectedItem = _steps[first];
-                        StepList.ScrollIntoView(_steps[_steps.Count - 1]);
-                    }
+                    ShowMacro(target, true);
+                    StepList.SelectedItem = _steps[first];
+                    StepList.ScrollIntoView(_steps[_steps.Count - 1]);
                 }
-                SetStatus("Přidáno " + actions.Count + " " + Fmt.Plural(actions.Count, "krok", "kroky", "kroků") +
-                          " na konec makra „" + m.Name + "“.");
+                SetStatus("Přidáno na konec makra „" + target.Name + "“: " + count + "." + warning);
             }
             else
             {
-                var m = new Macro();
-                m.Name = NextName();
-                m.Actions = actions;
-                Storage.Save(m);
+                var m = new Macro { Name = NextName(), Actions = actions };
+                // nejdriv do seznamu, az pak na disk – kdyz zapis selze, nahravka se neztrati
                 _macros.Insert(0, m);
-                MacroList.SelectedItem = m;
-                MacroList.ScrollIntoView(m);
+                SelectMacro(m);
                 UpdateMacroCount();
-                SetStatus("Uloženo jako „" + m.Name + "“ (" + actions.Count + " " +
-                          Fmt.Plural(actions.Count, "krok", "kroky", "kroků") + "). Kliknutím na název ho přejmenuješ.");
+                SaveMacro(m);
+                SetStatus("Nahráno jako „" + m.Name + "“ (" + count + ")." + warning);
+                if (_tray != null && !IsVisible) _tray.Notify("Nahráno jako „" + m.Name + "“", count);
             }
         }
 
@@ -298,42 +560,50 @@ namespace Makra
 
         // ================================================================ prehravani
 
-        private void Play_Click(object sender, RoutedEventArgs e)
+        private void Play_Click(object sender, RoutedEventArgs e) { TogglePlayback(); }
+
+        private void TogglePlayback()
         {
-            if (_mode == Mode.Idle) StartPlayback();
+            if (_mode == Mode.Idle) StartPlayback(_current);
             else if (_mode == Mode.Playing) _player.Stop();
         }
 
-        private void StartPlayback()
+        private void StartPlayback(Macro m)
         {
-            if (_current == null || _current.Actions.Count == 0)
+            if (m == null || m.Actions.Count == 0)
             {
                 SetStatus("Vyber makro s alespoň jedním krokem, které chceš přehrát.");
                 return;
             }
             CommitName();
-            var copy = _current.Actions.Select(a => a.Clone()).ToList();
-            _playingMacro = _current;
-            _playRepeat = _current.Repeat;
+            _playingMacro = m;
+            _playingSteps = m.Actions.Select(a => a.Clone()).ToList();
             _mode = Mode.Playing;
-            _hooks.Playing = true;
+            _hooks.Engine.PlayingMacroId = m.Id;
+            _hooks.Engine.Playing = true;
 
             PlayBtnText.Text = "Zastavit";
-            PlayBtnKey.Text = "Esc";
-            PlayBtn.Tag = "";
+            PlayBtnKey.Text = _settings.StopKey.ToString();
+            PlayBtn.Tag = "\uE71A";
             SetBusyUi(true);
 
-            OverlayWin.ShowState("Přehrávám", "Esc = zastavit", ResColor("Accent"), false);
-            SetStatus("Přehrávám „" + _current.Name + "“ – Esc zastaví.");
+            OverlayWin.ShowState("Přehrávám", _settings.StopKey + " = zastavit", ResColor("Accent"), false);
+            SetStatus("Přehrávám „" + m.Name + "“ – zastavíš klávesou " + _settings.StopKey + ".");
             if (_settings.HideWindow) HideMain();
-            _player.Start(copy, _current.Repeat, _current.Speed);
+            _playLog = new PlayLog(m.Name);
+            _player.Start(new PlayRequest
+            {
+                Actions = _playingSteps, Repeat = m.Repeat, RepeatPause = m.RepeatPause, Speed = m.Speed, OnlyIn = m.OnlyIn
+            });
         }
 
         private void OnPlayerStep(int rep, int idx)
         {
-            // volá se z vlákna přehrávače – UI aktualizujeme nejvýš ~25× za sekundu
+            // volá se z vlákna přehrávače – UI aktualizujeme nejvýš ~25× za sekundu, delší čekání ale vždy
             int now = Environment.TickCount;
-            if (idx != 0 && unchecked(now - _lastStepTick) < 40) return;
+            var steps = _playingSteps;
+            bool waits = idx < steps.Count && steps[idx].IsCondition && !steps[idx].Watch && (steps[idx].Timeout == 0 || steps[idx].Timeout > 1000);
+            if (idx != 0 && !waits && unchecked(now - _lastStepTick) < 40) return;
             _lastStepTick = now;
             Dispatcher.BeginInvoke(new Action(() => ShowPlayerStep(rep, idx)));
         }
@@ -347,589 +617,126 @@ namespace Makra
             {
                 _currentStep = _steps[idx];
                 _currentStep.IsCurrent = true;
-                if (WindowState != WindowState.Minimized) StepList.ScrollIntoView(_currentStep);
+                if (IsVisible && WindowState != WindowState.Minimized) StepList.ScrollIntoView(_currentStep);
             }
-            int total = _playingMacro != null ? _playingMacro.Actions.Count : 0;
-            string text = "Přehrávám   krok " + (idx + 1) + "/" + total;
-            if (_playRepeat == 0) text += "   ·   průchod " + rep;
-            else if (_playRepeat > 1) text += "   ·   průchod " + rep + "/" + _playRepeat;
-            OverlayWin.SetText(text);
+            _playText = PlayText(_playingSteps, idx, rep, _playingMacro.Repeat);
+            if (!_playPaused) OverlayWin.SetText(_playText);
         }
 
-        private void OnPlaybackFinished(bool cancelled)
+        private string _playText = "";
+        private bool _playPaused;
+
+        /// <summary>Text stitku: cast makra (posledni znacka), co se deje a kolikaty je to krok.</summary>
+        internal static string PlayText(IList<MacroAction> steps, int idx, int rep, int repeat)
         {
+            const string dot = "   ·   ";
+            var a = steps[idx];
+            string part = null;
+            for (int i = idx; i >= 0 && part == null; i--) if (steps[i].IsLabel) part = steps[i].Text;
+            string what = !a.IsCondition || a.Watch ? (part == null ? "Přehrávám" : null)
+                : !string.IsNullOrEmpty(a.Note) ? "čekám: " + a.Note
+                : a.Kind == ActionKind.WaitNumber ? "čekám na číslo" : a.Kind == ActionKind.WaitImage ? "čekám na obrázek" : "čekám na barvu";
+            string text = part ?? "";
+            if (what != null) text += (text.Length > 0 ? dot : "") + what;
+            text = char.ToUpper(text[0]) + text.Substring(1) + dot + "krok " + (idx + 1) + "/" + steps.Count;
+            if (repeat == 0) text += dot + "průchod " + rep;
+            else if (repeat > 1) text += dot + "průchod " + rep + "/" + repeat;
+            return text;
+        }
+
+        private void ShowPlayerPaused(bool paused)
+        {
+            if (_mode != Mode.Playing) return;
+            _playPaused = paused;
+            OverlayWin.SetText(paused ? "Pauza – přepni do okna " + _playingMacro.OnlyIn : _playText);
+        }
+
+        private void OnPlaybackFinished(PlayResult r)
+        {
+            var macro = _playingMacro;
             _mode = Mode.Idle;
-            _hooks.Playing = false;
+            _playPaused = false;
+            string end = r.Outcome == PlayOutcome.Finished ? "hotovo" : r.Outcome == PlayOutcome.Stopped ? "zastaveno uživatelem"
+                : "zastaveno na kroku " + (r.Step + 1) + ": " + Reason(r);
+            if (_playLog != null)
+            {
+                _playLog.Line(end);
+                _playLog.Dispose();
+                _playLog = null;
+            }
+            _hooks.Engine.Playing = false;
+            _hooks.Engine.PlayingMacroId = null;
             if (_currentStep != null) _currentStep.IsCurrent = false;
             _currentStep = null;
             _playingMacro = null;
 
             PlayBtnText.Text = "Přehrát";
-            PlayBtnKey.Text = "F10";
-            PlayBtn.Tag = "";
+            PlayBtnKey.Text = _settings.PlayKey.ToString();
+            PlayBtn.Tag = "\uE768";
             if (_overlay != null) _overlay.Hide();
             SetBusyUi(false);
-            RestoreMain();
-            SetStatus(cancelled ? "Přehrávání zastaveno." : "Hotovo – makro bylo přehráno.");
+            RestoreMain(r.Outcome == PlayOutcome.Timeout || r.Outcome == PlayOutcome.Failed);
+
+            switch (r.Outcome)
+            {
+                case PlayOutcome.Finished: SetStatus("Hotovo – makro „" + macro.Name + "“ bylo přehráno."); break;
+                case PlayOutcome.Stopped: SetStatus("Přehrávání zastaveno."); break;
+                default: StoppedWithProblem(macro, r.Step, Reason(r)); break;
+            }
+        }
+
+        private string Reason(PlayResult r)
+        {
+            if (r.Outcome != PlayOutcome.Timeout) return r.Error;
+            var a = _playingSteps[r.Step];
+            string what = a.Kind == ActionKind.WaitNumber ? "číslo nebylo " + a.NumberText
+                : (a.Kind == ActionKind.WaitImage ? "obrázek" : "barva " + a.ColorText) +
+                  (a.UntilGone ? " nezmizel" : " se neobjevil") + (a.Kind == ActionKind.WaitImage ? "" : "a");
+            return (string.IsNullOrEmpty(a.Note) ? "" : a.Note + " – ") + what + " do " + Fmt.Ms(a.Timeout) + " (" + r.Error + ")";
+        }
+
+        private void OpenPlayLog_Click(object sender, RoutedEventArgs e)
+        {
+            if (!File.Exists(PlayLog.FilePath))
+            {
+                SetStatus("Zatím se nic nepřehrávalo.");
+                return;
+            }
+            try { Process.Start("notepad.exe", "\"" + PlayLog.FilePath + "\""); }
+            catch (Win32Exception ex) { ShowNotice("Záznam nejde otevřít: " + ex.Message.Trim()); }
+        }
+
+        private void StoppedWithProblem(Macro macro, int step, string why)
+        {
+            string text = "Makro „" + macro.Name + "“ se zastavilo na kroku " + (step + 1) + ": " + why + ".";
+            SetStatus("Přehrávání se zastavilo.");
+            ShowNotice(text);
+            if (macro == _current && step < _steps.Count) SelectSteps(new[] { _steps[step] });
+            if (_tray != null && !IsVisible) _tray.Notify("Makro se zastavilo", text);
         }
 
         private void SetBusyUi(bool busy)
         {
             bool idle = !busy;
             MacroList.IsEnabled = idle;
+            SearchBox.IsEnabled = idle;
             NameBox.IsEnabled = idle;
             RepeatBox.IsEnabled = idle && (_current == null || _current.Repeat != 0);
             LoopCheck.IsEnabled = idle;
+            PauseBox.IsEnabled = idle;
+            MacroKeyBtn.IsEnabled = idle;
+            OnlyInBtn.IsEnabled = idle;
             SpeedPanel.IsEnabled = idle;
             AddBtn.IsEnabled = idle;
             MoreBtn.IsEnabled = idle;
             HideWindowCheck.IsEnabled = idle;
             RecordMovesCheck.IsEnabled = idle;
+            SettingsBtn.IsEnabled = idle;
+            ImportBtn.IsEnabled = idle;
+            TrashBtn.IsEnabled = idle;
+            StatusBtn.IsEnabled = idle;
             RecordBtn.IsEnabled = _mode != Mode.Playing;
             UpdateButtons();
-        }
-
-        // ================================================================ seznam maker
-
-        private void MacroList_SelectionChanged(object sender, SelectionChangedEventArgs e)
-        {
-            ShowMacro(MacroList.SelectedItem as Macro);
-        }
-
-        private void ShowMacro(Macro m, bool keepUndo = false)
-        {
-            if (!keepUndo && m != _current) _undo.Clear();
-            _current = m;
-            _loading = true;
-            if (m == null)
-            {
-                EditorPanel.Visibility = Visibility.Collapsed;
-                WelcomePanel.Visibility = Visibility.Visible;
-                _steps = new ObservableCollection<MacroAction>();
-            }
-            else
-            {
-                EditorPanel.Visibility = Visibility.Visible;
-                WelcomePanel.Visibility = Visibility.Collapsed;
-                NameBox.Text = m.Name;
-                LoopCheck.IsChecked = m.Repeat == 0;
-                RepeatBox.Text = m.Repeat == 0 ? "1" : m.Repeat.ToString();
-                RepeatBox.IsEnabled = m.Repeat != 0 && _mode == Mode.Idle;
-                foreach (var child in SpeedPanel.Children)
-                {
-                    var rb = child as RadioButton;
-                    if (rb == null) continue;
-                    double v = double.Parse((string)rb.Tag, CultureInfo.InvariantCulture);
-                    rb.IsChecked = Math.Abs(v - m.Speed) < 0.0001;
-                }
-                _steps = new ObservableCollection<MacroAction>(m.Actions);
-            }
-            StepList.ItemsSource = _steps;
-            Renumber();
-            _loading = false;
-            UpdateStepInfo();
-        }
-
-        private void UpdateMacroCount()
-        {
-            MacroCountText.Text = _macros.Count > 0 ? _macros.Count.ToString() : "";
-            EmptyListText.Visibility = _macros.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        }
-
-        private void DuplicateMacro_Click(object sender, RoutedEventArgs e)
-        {
-            if (_current == null) return;
-            CommitName();
-            var copy = _current.CloneAs(_current.Name + " (kopie)");
-            Storage.Save(copy);
-            int idx = _macros.IndexOf(_current);
-            _macros.Insert(idx + 1, copy);
-            MacroList.SelectedItem = copy;
-            UpdateMacroCount();
-            SetStatus("Vytvořena kopie „" + copy.Name + "“.");
-        }
-
-        private void DeleteMacro_Click(object sender, RoutedEventArgs e)
-        {
-            if (_current == null) return;
-            var r = MessageBox.Show(this, "Opravdu smazat makro „" + _current.Name + "“?\nTuto akci nejde vrátit zpět.",
-                "Smazat makro", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
-            if (r != MessageBoxResult.Yes) return;
-            var m = _current;
-            int idx = _macros.IndexOf(m);
-            try { Storage.Delete(m); }
-            catch (Exception ex) { App.Log("Mazani: " + ex.Message); }
-            _macros.Remove(m);
-            UpdateMacroCount();
-            if (_macros.Count > 0) MacroList.SelectedIndex = Math.Min(idx, _macros.Count - 1);
-            else ShowMacro(null);
-            SetStatus("Makro „" + m.Name + "“ bylo smazáno.");
-        }
-
-        private void OpenFolder_Click(object sender, RoutedEventArgs e)
-        {
-            Storage.EnsureDirs();
-            Process.Start("explorer.exe", "\"" + Storage.MacroDir + "\"");
-        }
-
-        private void Setting_Changed(object sender, RoutedEventArgs e)
-        {
-            if (_loading || _settings == null) return;
-            _settings.HideWindow = HideWindowCheck.IsChecked == true;
-            _settings.RecordMoves = RecordMovesCheck.IsChecked == true;
-            Storage.SaveSettings(_settings);
-        }
-
-        // ================================================================ nazev a volby
-
-        private void CommitName()
-        {
-            if (_current == null) return;
-            string name = (NameBox.Text ?? "").Trim();
-            if (name.Length == 0)
-            {
-                NameBox.Text = _current.Name;
-                return;
-            }
-            if (name != _current.Name)
-            {
-                _current.Name = name;
-                SaveCurrent();
-            }
-        }
-
-        private void NameBox_LostFocus(object sender, RoutedEventArgs e)
-        {
-            CommitName();
-        }
-
-        private void NameBox_KeyDown(object sender, KeyEventArgs e)
-        {
-            if (e.Key == Key.Enter)
-            {
-                CommitName();
-                StepList.Focus();
-                e.Handled = true;
-            }
-            else if (e.Key == Key.Escape && _current != null)
-            {
-                NameBox.Text = _current.Name;
-                StepList.Focus();
-                e.Handled = true;
-            }
-        }
-
-        private void Digits_PreviewTextInput(object sender, TextCompositionEventArgs e)
-        {
-            e.Handled = !e.Text.All(char.IsDigit);
-        }
-
-        private void RepeatBox_TextChanged(object sender, TextChangedEventArgs e)
-        {
-            if (_loading || _current == null || LoopCheck.IsChecked == true) return;
-            int v;
-            if (int.TryParse(RepeatBox.Text, out v) && v >= 1 && v != _current.Repeat)
-            {
-                _current.Repeat = v;
-                SaveCurrent();
-                UpdateStepInfo();
-            }
-        }
-
-        private void LoopCheck_Changed(object sender, RoutedEventArgs e)
-        {
-            if (_loading || _current == null) return;
-            if (LoopCheck.IsChecked == true)
-            {
-                _current.Repeat = 0;
-                RepeatBox.IsEnabled = false;
-            }
-            else
-            {
-                int v;
-                _current.Repeat = int.TryParse(RepeatBox.Text, out v) && v >= 1 ? v : 1;
-                RepeatBox.Text = _current.Repeat.ToString();
-                RepeatBox.IsEnabled = true;
-            }
-            SaveCurrent();
-            UpdateStepInfo();
-        }
-
-        private void Speed_Checked(object sender, RoutedEventArgs e)
-        {
-            if (_loading || _current == null) return;
-            var rb = (RadioButton)sender;
-            _current.Speed = double.Parse((string)rb.Tag, CultureInfo.InvariantCulture);
-            SaveCurrent();
-            UpdateStepInfo();
-        }
-
-        private void SaveCurrent()
-        {
-            if (_current == null) return;
-            try
-            {
-                Storage.Save(_current);
-            }
-            catch (Exception ex)
-            {
-                App.Log("Ukladani: " + ex);
-                SetStatus("Makro se nepodařilo uložit: " + ex.Message);
-            }
-            _current.Refresh();
-        }
-
-        // ================================================================ kroky
-
-        private void Renumber()
-        {
-            for (int i = 0; i < _steps.Count; i++) _steps[i].Number = i + 1;
-        }
-
-        /// <summary>Zapise zmeny ze seznamu kroku do makra a ulozi ho.</summary>
-        private void Commit()
-        {
-            if (_current == null) return;
-            _current.Actions = _steps.ToList();
-            Renumber();
-            SaveCurrent();
-            UpdateStepInfo();
-        }
-
-        private void PushUndo()
-        {
-            if (_current == null) return;
-            _undo.Push(_current.Actions.Select(a => a.Clone()).ToList());
-            if (_undo.Count > 50)
-            {
-                var keep = _undo.Take(50).Reverse().ToList();
-                _undo.Clear();
-                foreach (var s in keep) _undo.Push(s);
-            }
-        }
-
-        private void Undo()
-        {
-            if (_current == null || _undo.Count == 0)
-            {
-                SetStatus("Není co vrátit.");
-                return;
-            }
-            _current.Actions = _undo.Pop();
-            SaveCurrent();
-            ShowMacro(_current, true);
-            SetStatus("Poslední změna byla vrácena.");
-        }
-
-        private void UpdateStepInfo()
-        {
-            int n = _steps.Count;
-            string count = n + " " + Fmt.Plural(n, "krok", "kroky", "kroků");
-            StepCountText.Text = count;
-            NoStepsPanel.Visibility = n == 0 ? Visibility.Visible : Visibility.Collapsed;
-            string info = count;
-            if (_current != null && n > 0)
-            {
-                int one = (int)(_current.TotalMs / Math.Max(0.01, _current.Speed));
-                info += "   ·   jeden průchod trvá " + Fmt.Ms(one);
-                if (_current.Repeat > 1) info += "   ·   celkem " + Fmt.Ms(one * _current.Repeat);
-                else if (_current.Repeat == 0) info += "   ·   opakuje se pořád dokola";
-            }
-            MacroInfoText.Text = info;
-            UpdateButtons();
-        }
-
-        private void UpdateButtons()
-        {
-            bool idle = _mode == Mode.Idle;
-            int sel = StepList.SelectedItems.Count;
-            EditBtn.IsEnabled = idle && sel >= 1;
-            DupBtn.IsEnabled = idle && sel >= 1;
-            DeleteBtn.IsEnabled = idle && sel >= 1;
-            UpBtn.IsEnabled = idle && sel >= 1;
-            DownBtn.IsEnabled = idle && sel >= 1;
-            PlayBtn.IsEnabled = _mode == Mode.Playing || (idle && _steps.Count > 0);
-        }
-
-        private List<int> SelectedIndices()
-        {
-            var list = new List<int>();
-            foreach (var o in StepList.SelectedItems)
-            {
-                int i = _steps.IndexOf((MacroAction)o);
-                if (i >= 0) list.Add(i);
-            }
-            list.Sort();
-            return list;
-        }
-
-        private void SelectSteps(IEnumerable<MacroAction> items)
-        {
-            StepList.SelectedItems.Clear();
-            MacroAction last = null;
-            foreach (var a in items)
-            {
-                StepList.SelectedItems.Add(a);
-                last = a;
-            }
-            if (last != null)
-            {
-                StepList.ScrollIntoView(last);
-                var c = StepList.ItemContainerGenerator.ContainerFromItem(last) as ListBoxItem;
-                if (c != null) c.Focus();
-            }
-        }
-
-        private void StepList_SelectionChanged(object sender, SelectionChangedEventArgs e)
-        {
-            UpdateButtons();
-        }
-
-        private void StepList_MouseDoubleClick(object sender, MouseButtonEventArgs e)
-        {
-            var dep = e.OriginalSource as DependencyObject;
-            while (dep != null && !(dep is ListBoxItem)) dep = VisualTreeHelper.GetParent(dep);
-            if (dep != null) EditSelected();
-        }
-
-        private void StepList_PreviewKeyDown(object sender, KeyEventArgs e)
-        {
-            if (_mode != Mode.Idle) return;
-            Key key = e.Key == Key.System ? e.SystemKey : e.Key;
-            var mods = Keyboard.Modifiers;
-            if (key == Key.Delete) { DeleteSelected(); e.Handled = true; }
-            else if (key == Key.Enter) { EditSelected(); e.Handled = true; }
-            else if (key == Key.D && mods == ModifierKeys.Control) { DuplicateSelected(); e.Handled = true; }
-            else if (key == Key.Up && mods == ModifierKeys.Alt) { MoveSelected(-1); e.Handled = true; }
-            else if (key == Key.Down && mods == ModifierKeys.Alt) { MoveSelected(1); e.Handled = true; }
-        }
-
-        private void Edit_Click(object sender, RoutedEventArgs e) { EditSelected(); }
-        private void DuplicateSteps_Click(object sender, RoutedEventArgs e) { DuplicateSelected(); }
-        private void DeleteSteps_Click(object sender, RoutedEventArgs e) { DeleteSelected(); }
-        private void MoveUp_Click(object sender, RoutedEventArgs e) { MoveSelected(-1); }
-        private void MoveDown_Click(object sender, RoutedEventArgs e) { MoveSelected(1); }
-        private void SelectAll_Click(object sender, RoutedEventArgs e) { StepList.SelectAll(); StepList.Focus(); }
-
-        private bool? ShowModal(Window dlg)
-        {
-            dlg.Owner = this;
-            _modalDepth++;
-            _hooks.HotkeysEnabled = false;
-            try
-            {
-                return dlg.ShowDialog();
-            }
-            finally
-            {
-                _modalDepth--;
-                if (_modalDepth == 0) _hooks.HotkeysEnabled = true;
-            }
-        }
-
-        private void EditSelected()
-        {
-            if (_mode != Mode.Idle || _current == null) return;
-            var idx = SelectedIndices();
-            if (idx.Count == 0) return;
-
-            if (idx.Count == 1)
-            {
-                var original = _steps[idx[0]];
-                var dlg = new StepDialog(original.Clone(), false, this);
-                if (ShowModal(dlg) == true)
-                {
-                    PushUndo();
-                    _steps[idx[0]] = dlg.Result;
-                    Commit();
-                    SelectSteps(new[] { dlg.Result });
-                    SetStatus("Krok " + (idx[0] + 1) + " byl upraven.");
-                }
-            }
-            else
-            {
-                var dlg = StepDialog.ForDelay(idx.Count, _steps[idx[0]].Delay, this);
-                if (ShowModal(dlg) == true)
-                {
-                    PushUndo();
-                    var items = idx.Select(i => _steps[i]).ToList();
-                    foreach (var a in items)
-                    {
-                        a.Delay = dlg.Result.Delay;
-                        a.Refresh();
-                    }
-                    Commit();
-                    SelectSteps(items);
-                    SetStatus("Pauza nastavena u " + idx.Count + " " + Fmt.Plural(idx.Count, "kroku", "kroků", "kroků") + ".");
-                }
-            }
-        }
-
-        private void DuplicateSelected()
-        {
-            if (_mode != Mode.Idle) return;
-            var idx = SelectedIndices();
-            if (idx.Count == 0) return;
-            PushUndo();
-            var clones = idx.Select(i => _steps[i].Clone()).ToList();
-            int at = idx[idx.Count - 1] + 1;
-            for (int i = 0; i < clones.Count; i++) _steps.Insert(at + i, clones[i]);
-            Commit();
-            SelectSteps(clones);
-            SetStatus("Zkopírováno " + clones.Count + " " + Fmt.Plural(clones.Count, "krok", "kroky", "kroků") + ".");
-        }
-
-        private void DeleteSelected()
-        {
-            if (_mode != Mode.Idle) return;
-            var idx = SelectedIndices();
-            if (idx.Count == 0) return;
-            PushUndo();
-            for (int i = idx.Count - 1; i >= 0; i--) _steps.RemoveAt(idx[i]);
-            Commit();
-            if (_steps.Count > 0) SelectSteps(new[] { _steps[Math.Min(idx[0], _steps.Count - 1)] });
-            SetStatus("Smazáno " + idx.Count + " " + Fmt.Plural(idx.Count, "krok", "kroky", "kroků") + ". Ctrl+Z to vrátí.");
-        }
-
-        private void MoveSelected(int dir)
-        {
-            if (_mode != Mode.Idle) return;
-            var idx = SelectedIndices();
-            if (idx.Count == 0) return;
-            if (dir < 0 && idx[0] == 0) return;
-            if (dir > 0 && idx[idx.Count - 1] == _steps.Count - 1) return;
-            PushUndo();
-            var items = idx.Select(i => _steps[i]).ToList();
-            if (dir < 0)
-                foreach (int i in idx) _steps.Move(i, i - 1);
-            else
-                for (int k = idx.Count - 1; k >= 0; k--) _steps.Move(idx[k], idx[k] + 1);
-            Commit();
-            SelectSteps(items);
-        }
-
-        private void RemoveMoves_Click(object sender, RoutedEventArgs e)
-        {
-            if (_mode != Mode.Idle || _current == null) return;
-            var moves = _steps.Where(a => a.Kind == ActionKind.Move).ToList();
-            if (moves.Count == 0)
-            {
-                SetStatus("Makro neobsahuje žádné pohyby myši.");
-                return;
-            }
-            PushUndo();
-            foreach (var m in moves)
-            {
-                // pauzu i delku pohybu prevedeme na dalsi krok, aby se nezmenilo casovani
-                int i = _steps.IndexOf(m);
-                if (i + 1 < _steps.Count)
-                {
-                    _steps[i + 1].Delay += m.Delay + m.MoveDuration;
-                    _steps[i + 1].Refresh();
-                }
-                _steps.RemoveAt(i);
-            }
-            Commit();
-            SetStatus("Odstraněno " + moves.Count + " " + Fmt.Plural(moves.Count, "pohyb", "pohyby", "pohybů") +
-                      " myši. Kliky se dál provedou na správném místě. Ctrl+Z to vrátí.");
-        }
-
-        private void ZeroDelays_Click(object sender, RoutedEventArgs e)
-        {
-            if (_mode != Mode.Idle || _current == null) return;
-            PushUndo();
-            foreach (var a in _steps)
-            {
-                if (a.Kind == ActionKind.Wait) continue;
-                a.Delay = 0;
-                a.Refresh();
-            }
-            Commit();
-            SetStatus("Pauzy mezi kroky byly zrušeny (kroky typu Pauza zůstaly). Ctrl+Z to vrátí.");
-        }
-
-        // ---------------------------------------------------------------- pridavani
-
-        private void AddBtn_Click(object sender, RoutedEventArgs e) { OpenMenu("AddMenu", AddBtn); }
-        private void MoreBtn_Click(object sender, RoutedEventArgs e) { OpenMenu("MoreMenu", MoreBtn); }
-
-        private void OpenMenu(string key, Button target)
-        {
-            var menu = (ContextMenu)Resources[key];
-            menu.PlacementTarget = target;
-            menu.Placement = PlacementMode.Bottom;
-            menu.IsOpen = true;
-        }
-
-        private void AddClick_Click(object sender, RoutedEventArgs e)
-        {
-            var p = CursorPos();
-            AddStep(new MacroAction { Kind = ActionKind.Click, X = p.X, Y = p.Y, Hold = 40, Delay = 200 });
-        }
-
-        private void AddKey_Click(object sender, RoutedEventArgs e)
-        {
-            AddStep(new MacroAction { Kind = ActionKind.KeyPress, Hold = 30, Delay = 100 });
-        }
-
-        private void AddText_Click(object sender, RoutedEventArgs e)
-        {
-            AddStep(new MacroAction { Kind = ActionKind.Text, Text = "", Delay = 100 });
-        }
-
-        private void AddWait_Click(object sender, RoutedEventArgs e)
-        {
-            AddStep(new MacroAction { Kind = ActionKind.Wait, Delay = 1000 });
-        }
-
-        private void AddWheel_Click(object sender, RoutedEventArgs e)
-        {
-            var p = CursorPos();
-            AddStep(new MacroAction { Kind = ActionKind.Wheel, X = p.X, Y = p.Y, Delta = -120 * 3, Delay = 100 });
-        }
-
-        private static Native.POINT CursorPos()
-        {
-            Native.POINT p;
-            Native.GetCursorPos(out p);
-            return p;
-        }
-
-        private void AddStep(MacroAction a)
-        {
-            if (_mode != Mode.Idle || _current == null) return;
-            var dlg = new StepDialog(a, true, this);
-            if (ShowModal(dlg) != true) return;
-            PushUndo();
-            var idx = SelectedIndices();
-            int at = idx.Count > 0 ? idx[idx.Count - 1] + 1 : _steps.Count;
-            _steps.Insert(at, dlg.Result);
-            Commit();
-            SelectSteps(new[] { dlg.Result });
-            SetStatus("Přidán krok " + (at + 1) + ": " + dlg.Result.Title.ToLower() + ".");
-        }
-
-        // ================================================================ zamereni pozice (pro dialog)
-
-        public void CapturePoint(Action<bool, int, int> done)
-        {
-            if (_captureDone != null) return;
-            _captureDone = done;
-            _stateBeforeCapture = WindowState;
-            WindowState = WindowState.Minimized; // schova i otevreny dialog
-            OverlayWin.ShowState("Klikni na místo na obrazovce", "pravé tlačítko nebo Esc = zrušit", ResColor("Accent"), true);
-            _hooks.StartCapture();
-        }
-
-        private void FinishCapture(bool ok, int x, int y)
-        {
-            var done = _captureDone;
-            if (done == null) return;
-            _captureDone = null;
-            _hooks.CancelCapture();
-            if (_overlay != null) _overlay.Hide();
-            WindowState = _stateBeforeCapture == WindowState.Minimized ? WindowState.Normal : _stateBeforeCapture;
-            done(ok, x, y);
         }
     }
 }
