@@ -379,6 +379,52 @@ namespace Makra.Testy
             Check.Equal("Věž 1   ·   čekám na barvu   ·   krok 4/4   ·   průchod 1/3", MainWindow.PlayText(steps, 3, 1, 3), "čekání bez poznámky");
         }
 
+        /// <summary>Prehraje otevrene makro a pocka na konec. Krok ceka na barvu mimo obrazovku, takze mys ani klavesnici nepouzije.</summary>
+        private static void PlayToEnd(MainWindow w, Action during)
+        {
+            w.HideWindowCheck.IsChecked = false; // okno se nesmi minimalizovat a pak vyskocit pres to, co uzivatel dela
+            Click(w.HideWindowCheck);
+            Check.True(!Storage.LoadSettings().HideWindow, "okno se při přehrávání neschovává");
+            Click(w.PlayBtn);
+            Check.Equal("Zastavit", w.PlayBtnText.Text, "přehrává se");
+            during();
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            while (w.PlayBtnText.Text != "Přehrát")
+            {
+                Check.True(sw.ElapsedMilliseconds < 15000, "přehrávání neskončilo");
+                System.Threading.Thread.Sleep(20);
+                Pump();
+            }
+        }
+
+        private static MacroAction NeverThere(int timeout)
+        {
+            return new MacroAction { Kind = ActionKind.WaitColor, X = -90000, AreaWidth = 5, AreaHeight = 5, Timeout = timeout, StopOnTimeout = true, Note = "nikde není" };
+        }
+
+        [Test]
+        public static void Kdyz_se_makro_zastavi_ulozi_fotku()
+        {
+            var w = OpenWith(NeverThere(100));
+            PlayToEnd(w, () => { });
+            string photo = Directory.Exists(StopPhoto.Dir) ? Directory.GetFiles(StopPhoto.Dir).SingleOrDefault() : null;
+            Check.True(photo != null, "fotka je uložená");
+            Check.True(File.ReadAllText(PlayLog.FilePath).Contains(photo), "v záznamu je, kde fotka leží");
+            Check.True(w.NoticeText.Text.Contains("nikde není"), "důvod zůstal: " + w.NoticeText.Text);
+            Check.True(w.NoticeBtn.IsVisible && (string)w.NoticeBtn.Content == "Ukázat fotku", "tlačítko na fotku");
+            w.Close();
+        }
+
+        [Test]
+        public static void Kdyz_makro_zastavi_uzivatel_fotka_neni()
+        {
+            var w = OpenWith(NeverThere(60000));
+            PlayToEnd(w, () => Click(w.PlayBtn));
+            Check.True(!Directory.Exists(StopPhoto.Dir), "bez fotky");
+            Check.True(File.ReadAllText(PlayLog.FilePath).Contains("zastaveno uživatelem"), "zastavil ho uživatel");
+            w.Close();
+        }
+
         [Test]
         public static void Nahled_makra_s_pravidly()
         {

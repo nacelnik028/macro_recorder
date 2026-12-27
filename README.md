@@ -60,6 +60,8 @@ U každého čekání zvolíš, jak dlouho nejvýš čekat a co potom: zastavit 
 - **Hrát jen v okně**: když přepneš do jiného programu, makro pustí klávesy a počká, až se vrátíš.
 - **⋯ → Co se dělo při posledním přehrávání** otevře záznam, ve kterém je vidět, na co makro čekalo a co přečetlo.
   Napsaný text se do něj neukládá.
+- **Fotka při zastavení**: když se makro samo zastaví, uloží fotku celé obrazovky. Otevřeš ji tlačítkem **Ukázat fotku** ve zprávě
+  o zastavení. Když ho zastavíš sám, fotka se neuloží.
 
 ### Seznam maker
 
@@ -72,7 +74,8 @@ U každého čekání zvolíš, jak dlouho nejvýš čekat a co potom: zastavit 
 ### Kde jsou data
 
 Všechno je v `%APPDATA%\Makra`: makra v `makra` (JSON soubory), smazaná v `kos` a soubory, které nešly načíst, v `poskozene`.
-Záznam posledního přehrávání je v `posledni-prehravani.txt`.
+Záznam posledního přehrávání je v `posledni-prehravani.txt`, pět posledních fotek obrazovky ze zastavení ve složce `zastaveni`.
+Fotka ukazuje všechno, co bylo zrovna vidět na všech monitorech. Zůstává jen v počítači, před posláním si ji prohlédni.
 
 **Pozor na hesla:** co při nahrávání napíšeš, uloží se do souboru v čitelné podobě.
 

@@ -77,6 +77,7 @@
     <Compile Include="Rules.cs" />
     <Compile Include="OpenWindows.cs" />
     <Compile Include="PlayLog.cs" />
+    <Compile Include="StopPhoto.cs" />
     <Compile Include="PickButton.cs" />
     <Compile Include="NumberReader.cs" />
     <Compile Include="ImagePattern.cs" />

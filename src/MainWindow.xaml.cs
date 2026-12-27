@@ -88,7 +88,12 @@ namespace Makra
             _player.StepStarted += OnPlayerStep;
             _player.Traced += line => { var log = _playLog; if (log != null) log.Line(line); };
             _player.Paused += paused => Dispatcher.BeginInvoke(new Action(() => ShowPlayerPaused(paused)));
-            _player.Finished += r => Dispatcher.BeginInvoke(new Action(() => OnPlaybackFinished(r)));
+            _player.Finished += r =>
+            {
+                // jeste ve vlakne prehravace: az se Makra ukaze, zakryje misto, na kterem se makro zaseklo
+                string photo = r.Outcome == PlayOutcome.Timeout || r.Outcome == PlayOutcome.Failed ? StopPhoto.Save(r.Step) : null;
+                Dispatcher.BeginInvoke(new Action(() => OnPlaybackFinished(r, photo)));
+            };
 
             _recTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
             _recTimer.Tick += (s, e) => UpdateRecordingStatus();
@@ -651,7 +656,7 @@ namespace Makra
             OverlayWin.SetText(paused ? "Pauza – přepni do okna " + _playingMacro.OnlyIn : _playText);
         }
 
-        private void OnPlaybackFinished(PlayResult r)
+        private void OnPlaybackFinished(PlayResult r, string photo)
         {
             var macro = _playingMacro;
             _mode = Mode.Idle;
@@ -661,6 +666,7 @@ namespace Makra
             if (_playLog != null)
             {
                 _playLog.Line(end);
+                if (photo != null) _playLog.Line("fotka obrazovky: " + photo);
                 _playLog.Dispose();
                 _playLog = null;
             }
@@ -681,7 +687,7 @@ namespace Makra
             {
                 case PlayOutcome.Finished: SetStatus("Hotovo – makro „" + macro.Name + "“ bylo přehráno."); break;
                 case PlayOutcome.Stopped: SetStatus("Přehrávání zastaveno."); break;
-                default: StoppedWithProblem(macro, r.Step, Reason(r)); break;
+                default: StoppedWithProblem(macro, r.Step, Reason(r), photo != null); break;
             }
         }
 
@@ -706,11 +712,12 @@ namespace Makra
             catch (Win32Exception ex) { ShowNotice("Záznam nejde otevřít: " + ex.Message.Trim()); }
         }
 
-        private void StoppedWithProblem(Macro macro, int step, string why)
+        private void StoppedWithProblem(Macro macro, int step, string why, bool photo)
         {
             string text = "Makro „" + macro.Name + "“ se zastavilo na kroku " + (step + 1) + ": " + why + ".";
             SetStatus("Přehrávání se zastavilo.");
-            ShowNotice(text);
+            if (photo) ShowNotice(text, "Ukázat fotku", () => OpenFolder(StopPhoto.Dir));
+            else ShowNotice(text);
             if (macro == _current && step < _steps.Count) SelectSteps(new[] { _steps[step] });
             if (_tray != null && !IsVisible) _tray.Notify("Makro se zastavilo", text);
         }

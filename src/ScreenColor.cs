@@ -84,6 +84,18 @@ namespace Makra
             using (var s = new ScreenColor()) return s.GrabWhole(x, y, w, h) ? s._px : null;
         }
 
+        /// <summary>Vsechny monitory najednou, null = nejde precist.</summary>
+        public static Bitmap Photo()
+        {
+            using (var s = new ScreenColor())
+            {
+                if (!s.Grab(VirtualScreen())) return null;
+                var photo = s._bmp;
+                s._bmp = null; // uz patri volajicimu
+                return photo;
+            }
+        }
+
         /// <summary>Cislo a obrazek davaji smysl, jen kdyz je videt cela oblast.</summary>
         private bool GrabWhole(int x, int y, int w, int h)
         {
