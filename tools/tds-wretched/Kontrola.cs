@@ -1,6 +1,6 @@
 // Zkontroluje podminky makra na snimcich z videa: kdy ktera plati a co se cte. Pouziva stejny kod jako Makra pri hrani.
 // Kontrola.exe makro slozka-se-snimky slozka-pro-vysledek [snimku za sekundu = 2] [text v poznamce kroku]
-// Snimky 3840x2160 musi byt ocislovane od 1 (00001.jpg = zacatek videa).
+// Snimky musi mit stejne rozliseni jako obrazovka a byt ocislovane od 1 (00001.jpg = zacatek videa).
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -16,14 +16,16 @@ using Makra;
 /// <summary>Jeden snimek z videa misto obrazovky.</summary>
 sealed class Snimek
 {
-    public const int W = 3840, H = 2160;
-    private readonly int[] _px = new int[W * H];
+    private readonly int W, H;
+    private readonly int[] _px;
 
     public Snimek(string file)
     {
         using (var b = new Bitmap(file))
         {
-            if (b.Width != W || b.Height != H) throw new Exception(file + " nemá 3840×2160");
+            W = b.Width;
+            H = b.Height;
+            _px = new int[W * H];
             var d = b.LockBits(new Rectangle(0, 0, W, H), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
             try { Marshal.Copy(d.Scan0, _px, 0, _px.Length); }
             finally { b.UnlockBits(d); }

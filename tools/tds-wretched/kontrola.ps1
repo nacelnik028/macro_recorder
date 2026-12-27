@@ -1,5 +1,6 @@
 ﻿# Zkontroluje všechny podmínky makra na snímcích z videa stejným kódem, jakým se Makra dívá na obrazovku.
-# Snímky si připrav takto (video 3840×2160):  ffmpeg -i video.mp4 -vf fps=2 -q:v 2 snimky\%05d.jpg
+# Snímky si připrav takto. Video musí mít stejné rozlišení jako obrazovka. Převod barev nevynechávej, jinak budou v JPG posunuté:
+#   ffmpeg -i video.mp4 -vf "fps=2,scale=in_color_matrix=bt709:in_range=tv:out_color_matrix=bt601:out_range=pc,format=yuvj420p" -q:v 2 snimky\%05d.jpg
 #   .\tools\tds-wretched\kontrola.ps1 cesta\k\makru.makro slozka-se-snimky
 param([Parameter(Mandatory = $true)][string]$Makro, [Parameter(Mandatory = $true)][string]$Snimky, [string]$Fps = "2")
 $ErrorActionPreference = "Stop"
